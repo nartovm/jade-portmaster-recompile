@@ -160,6 +160,52 @@ def add_half_bloom(text):
     return text
 
 
+def add_partitions(text):
+    """The Xbox's disk partitions, which the game formats at every start, live in
+    memory. As files they are 5.2 GB, all of it taken on a card with exFAT."""
+    a = text.index('        /* RE-SoT: raw device compatibility is separate from visible saves. */\n')
+    b = text.index('        fprintf(stderr, "  [DISK] Partition%d backing %s\\n"', a)
+    text = text[:a] + '''        char name[16];
+        snprintf(name, sizeof name, "Partition%d", p);
+        int fd = s_partition[p] = memfd_create(name, MFD_CLOEXEC);
+        if (fd < 0) {
+            fprintf(stderr, "  [DISK] no memory for %s: %s\\n", name, strerror(errno));
+            continue;
+        }
+        if (p == 0) ok = pwrite(fd, sector, sizeof sector, 0x800) == (ssize_t)sizeof sector;
+        else ok = ftruncate(fd, (off_t)sectors[p] * 512) == 0;
+''' + text[b:]
+    for old, new in [
+            ('static void android_partition_images(void)\n',
+             '#include <sys/mman.h>\nstatic int s_partition[6];\n'
+             'const char *sands_save_dir(void) { return s_save_dir; }\n'
+             'static void android_partition_images(void)\n'),
+            ('    char path[MAX_PATH];\n    unsigned char sector[512] = {0};\n', '    unsigned char sector[512] = {0};\n'),
+            ('        FILE *f;\n        int ok;\n', '        int ok;\n'),
+            ('    return snprintf(out, size, "%s/.devices/Partition%c.img", s_save_dir, path[n]) < (int)size;\n',
+             '    int fd = s_partition[path[n] - \'0\'];\n'
+             '    return fd > 0 && snprintf(out, size, "/proc/self/fd/%d", fd) < (int)size;\n')]:
+        if text.count(old) != 1:
+            raise ValueError('Unexpected partition images: ' + old)
+        text = text.replace(old, new)
+    return text
+
+
+def add_partition_volume(text):
+    """How much room is left is a question about the folder of the saves."""
+    old = '''                char *slash = strrchr(host_path, '/');
+                if (slash && slash != host_path) {
+                    *slash = 0;
+                    fprintf(stderr, "  [FILE] partition volume query -> %s\\n", host_path);
+                }
+'''
+    if text.count(old) != 1:
+        raise ValueError('Unexpected partition volume query')
+    return text.replace(old, '''                extern const char *sands_save_dir(void);
+                snprintf(host_path, MAX_PATH, "%s", sands_save_dir());
+''')
+
+
 def add_graphics_menu(name, text):
     # Left and Right on the menu's Graphics page (graphicsmenu.h) plus 10
     # granular individual graphics settings (gfx_settings.h).
@@ -3934,12 +3980,14 @@ void sub_003CDD97(void)
                                 b'    { int e = errno; sands_track_io_end(&g_sands_heap_track);\n'
                                 b'      sands_track_io_end(&g_sands_track); errno = e; }\n')
             data = data.replace(b'#include "kernel.h"\n', b'#include "kernel.h"\n#include "writetrack.h"\n', 1)
+            data = add_partition_volume(data.decode()).encode()
         if src.name == 'kernel_path.c':
             text = data.decode()
             old = 'static char s_game_dir[MAX_PATH];\n'
             if text.count(old) != 1:
                 raise ValueError('Unexpected s_game_dir in kernel_path.c')
-            data = text.replace(old, old + 'const char *xbox_path_get_game_dir(void) { return s_game_dir; }\n', 1).encode()
+            text = text.replace(old, old + 'const char *xbox_path_get_game_dir(void) { return s_game_dir; }\n', 1)
+            data = add_partitions(text).encode()
         if src.name == 'nv2a_pb_scan.c':
             # Wave E: keep recent-word ring L1-resident (2 KB instead of 262 KB,
             # which exceeded Cortex-A35's 128 KB L2 cache on every packet header).
