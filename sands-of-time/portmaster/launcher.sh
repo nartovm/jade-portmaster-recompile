@@ -1,0 +1,44 @@
+#!/bin/bash
+# Prince of Persia: The Sands of Time, built from the player's own Xbox disc.
+# PortMaster knows the console: its folders, its pad and its messages.
+XDG_DATA_HOME=${XDG_DATA_HOME:-$HOME/.local/share}
+for controlfolder in /opt/system/Tools/PortMaster /opt/tools/PortMaster "$XDG_DATA_HOME/PortMaster" /roms/ports/PortMaster; do
+  [ -d "$controlfolder" ] && break
+done
+source "$controlfolder/control.txt"
+[ -f "$controlfolder/mod_${CFW_NAME}.txt" ] && source "$controlfolder/mod_${CFW_NAME}.txt"
+get_controls
+
+GAMEDIR="/$directory/ports/sandsoftime"
+cd "$GAMEDIR" || exit 1
+mkdir -p conf
+> log.txt && exec > >(tee log.txt) 2>&1
+
+missing=
+for file in default.xbe prince.bf shaders.bin MEDIA SOUND VIDEO; do
+  [ -e "gamedata/$file" ] || missing="$missing $file"
+done
+if [ -n "$missing" ]; then
+  pm_message "The files of your Xbox disc go into ports/sandsoftime/gamedata. Not there yet:$missing"
+  sleep 10
+  pm_finish
+  exit 1
+fi
+
+# The system's own libraries: PortMaster also brings older ones for older ports.
+export LD_LIBRARY_PATH="$GAMEDIR/libs.${DEVICE_ARCH}:/usr/lib"
+export SDL_GAMECONTROLLERCONFIG="$sdl_controllerconfig"
+export SDL_VIDEO_DRIVER=wayland SDL_AUDIO_DRIVER=pulseaudio,dummy
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/0-runtime-dir} WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-1}
+# The picture is shown and the game computed side by side, vertices go to the GPU.
+export RECOMP_HW_ASPECT=4:3 SANDS_ASYNC_PRESENT=1 RESOT_DEFER_PRESENT=1 RESOT_NATIVE_CPU_VSH=0 RECOMP_KERNEL_LOG_BUDGET=0
+# No frame counter until it is asked for: L3 + R3, or reSOT Options, Graphics.
+[ -s conf/resot-options.ini ] || cp resot-options.ini conf/
+# Saves and settings are for the player's eyes only.
+umask 077
+mkdir -p conf/saves/xbox-retail conf/logs
+
+$ESUDO chmod +x "sands.${DEVICE_ARCH}"
+pm_platform_helper "$GAMEDIR/sands.${DEVICE_ARCH}"
+"./sands.${DEVICE_ARCH}" --game "$GAMEDIR/gamedata" --data "$GAMEDIR/conf"
+pm_finish

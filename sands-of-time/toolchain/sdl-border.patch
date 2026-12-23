@@ -1,0 +1,35 @@
+--- a/SDL_gpu_vulkan.c
++++ b/SDL_gpu_vulkan.c
+@@ -7339,6 +7339,15 @@
+     return (SDL_GPUComputePipeline *)vulkanComputePipeline;
+ }
+ 
++// Port only: clamp-to-border, which SDL_GPUSamplerAddressMode does not have.
++// The property holds 1 for U, 2 for V and the VkBorderColor from bit 2 on.
++#define RESOT_SAMPLER_BORDER "RESOT.sampler.border"
++__attribute__((visibility("default"))) bool SDLCALL RESOT_SamplerBorders(void);
++__attribute__((visibility("default"))) bool SDLCALL RESOT_SamplerBorders(void)
++{
++    return true;
++}
++
+ static SDL_GPUSampler *VULKAN_CreateSampler(
+     SDL_GPURenderer *driverData,
+     const SDL_GPUSamplerCreateInfo *createinfo)
+@@ -7365,6 +7374,16 @@
+     vkSamplerCreateInfo.minLod = createinfo->min_lod;
+     vkSamplerCreateInfo.maxLod = createinfo->max_lod;
+     vkSamplerCreateInfo.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK; // arbitrary, unused
++    Sint64 sandsBorder = createinfo->props ? SDL_GetNumberProperty(createinfo->props, RESOT_SAMPLER_BORDER, 0) : 0;
++    if (sandsBorder) {
++        if (sandsBorder & 1) {
++            vkSamplerCreateInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
++        }
++        if (sandsBorder & 2) {
++            vkSamplerCreateInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
++        }
++        vkSamplerCreateInfo.borderColor = (VkBorderColor)(sandsBorder >> 2);
++    }
+     vkSamplerCreateInfo.unnormalizedCoordinates = VK_FALSE;
+ 
+     vulkanResult = renderer->vkCreateSampler(

@@ -1,0 +1,139 @@
+--- a/SDL_gpu_vulkan.c
++++ b/SDL_gpu_vulkan.c
+@@ -496,6 +496,8 @@
+     Uint32 freeRegionCount;
+     Uint32 freeRegionCapacity;
+     Uint8 availableForAllocation;
++    // Keep optimal images, buffers and persistently mapped uploads separate.
++    enum { SANDS_BUFFER, SANDS_IMAGE, SANDS_UPLOAD, SANDS_DEDICATED } pool;
+     VkDeviceSize freeSpace;
+     VkDeviceSize usedSpace;
+     Uint8 *mapPointer;
+@@ -1195,6 +1197,7 @@
+     Uint32 uniformBufferPoolCapacity;
+     Uint64 frameIndex;
+     SDL_AtomicInt memoryAllocations, memoryFrees;
++    bool sandsReportBlocks;
+     Uint64 trimIdleFrames;
+     Uint32 maxPooledUBOs;
+     VulkanBufferContainer **cycledContainers;
+@@ -1413,6 +1416,8 @@
+         currentAllocator = &renderer->memoryAllocator->subAllocators[memoryType];
+ 
+         for (allocationIndex = 0; allocationIndex < currentAllocator->allocationCount; allocationIndex += 1) {
++            // Upload pointers may be held by the client. Never migrate these blocks.
++            if (currentAllocator->allocations[allocationIndex]->pool == SANDS_UPLOAD) continue;
+             if (currentAllocator->allocations[allocationIndex]->availableForAllocation == 1) {
+                 if (currentAllocator->allocations[allocationIndex]->freeRegionCount > 1) {
+                     EXPAND_ARRAY_IF_NEEDED(
+@@ -1987,6 +1992,7 @@
+     Uint32 memoryTypeIndex,
+     VkMemoryRequirements *memoryRequirements,
+     VkDeviceSize resourceSize, // may be different from requirements size!
++    bool upload,
+     bool dedicated,            // the entire memory allocation should be used for this resource
+     VkBuffer buffer,           // may be VK_NULL_HANDLE
+     VkImage image,             // may be VK_NULL_HANDLE
+@@ -2011,6 +2017,8 @@
+     allocator = &renderer->memoryAllocator->subAllocators[memoryTypeIndex];
+     requiredSize = memoryRequirements->size;
+     smallAllocation = requiredSize <= SMALL_ALLOCATION_THRESHOLD;
++    const unsigned pool = dedicated ? SANDS_DEDICATED : upload ? SANDS_UPLOAD :
++                          image != VK_NULL_HANDLE ? SANDS_IMAGE : SANDS_BUFFER;
+ 
+     if ((buffer == VK_NULL_HANDLE && image == VK_NULL_HANDLE) ||
+         (buffer != VK_NULL_HANDLE && image != VK_NULL_HANDLE)) {
+@@ -2029,6 +2037,7 @@
+         // Search for a suitable existing free region
+         for (i = allocator->sortedFreeRegionCount - 1; i >= 0; i -= 1) {
+             region = allocator->sortedFreeRegions[i];
++            if (region->allocation->pool != pool) continue;
+ 
+             if (smallAllocation && region->allocation->size != SMALL_ALLOCATION_SIZE) {
+                 // region is not in a small allocation
+@@ -2114,7 +2123,7 @@
+ 
+         // No suitable free regions exist, allocate a new memory region
+         if (
+-            renderer->allocationsToDefragCount == 0 &&
++            !upload && renderer->allocationsToDefragCount == 0 &&
+             !renderer->defragInProgress) {
+             // Mark currently fragmented allocations for defrag
+             VULKAN_INTERNAL_MarkAllocationsForDefrag(renderer);
+@@ -2144,6 +2153,7 @@
+         return 2;
+     }
+ 
++    allocation->pool = pool;
+     usedRegion = VULKAN_INTERNAL_NewMemoryUsedRegion(
+         renderer,
+         allocation,
+@@ -2238,6 +2248,7 @@
+             memoryTypesToTry[i],
+             &memoryRequirements,
+             memoryRequirements.size,
++            false,
+             false,
+             VK_NULL_HANDLE,
+             image,
+@@ -2383,6 +2394,7 @@
+             memoryTypesToTry[i],
+             &memoryRequirements,
+             size,
++            type == VULKAN_BUFFER_TYPE_TRANSFER,
+             dedicated,
+             buffer,
+             VK_NULL_HANDLE,
+@@ -5065,6 +5077,7 @@
+ 
+ static void SandsStartPresent(VulkanRenderer *renderer)
+ {
++    renderer->sandsReportBlocks = SDL_GetHintBoolean("SANDS_TEST_BLOCKS", false);
+     if (!SDL_GetHintBoolean("SANDS_ASYNC_PRESENT", false)) {
+         return;
+     }
+@@ -7186,7 +7199,7 @@
+         (VkDeviceSize)size,
+         0,
+         VULKAN_BUFFER_TYPE_TRANSFER,
+-        true, // Dedicated allocations preserve the data even if a defrag is triggered.
++        usage != SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD || size > SMALL_ALLOCATION_THRESHOLD,
+         debugName);
+ }
+ 
+@@ -11031,21 +11044,23 @@
+ static void SandsMemoryStats(VulkanRenderer *renderer)
+ {
+     Uint64 bytes = 0, used = 0;
+-    Uint32 blocks = 0;
++    Uint32 blocks = 0, images = 0, uploads = 0;
+     SDL_LockMutex(renderer->allocatorLock);
+     for (Uint32 i = 0; i < VK_MAX_MEMORY_TYPES; ++i) {
+         VulkanMemorySubAllocator *a = &renderer->memoryAllocator->subAllocators[i];
+         blocks += a->allocationCount;
+         for (Uint32 j = 0; j < a->allocationCount; ++j) {
++            images += a->allocations[j]->pool == SANDS_IMAGE;
++            uploads += a->allocations[j]->pool == SANDS_UPLOAD;
+             bytes += a->allocations[j]->size;
+             used += a->allocations[j]->usedSpace;
+         }
+     }
+     SDL_UnlockMutex(renderer->allocatorLock);
+-    SDL_Log("[SANDS] Vulkan blocks=%u reserved_kib=%u used_kib=%u submitted=%u vk_alloc=%d vk_free=%d",
++    SDL_Log("[SANDS] Vulkan blocks=%u reserved_kib=%u used_kib=%u submitted=%u vk_alloc=%d vk_free=%d images=%u uploads=%u",
+             blocks, (Uint32)(bytes >> 10), (Uint32)(used >> 10),
+             (unsigned)renderer->submittedCommandBufferCount,
+-            SDL_GetAtomicInt(&renderer->memoryAllocations), SDL_GetAtomicInt(&renderer->memoryFrees));
++            SDL_GetAtomicInt(&renderer->memoryAllocations), SDL_GetAtomicInt(&renderer->memoryFrees), images, uploads);
+ }
+ 
+ static bool SandsSubmit(SDL_GPUCommandBuffer *commandBuffer, SDL_GPUFence **outFence)
+@@ -11290,7 +11305,7 @@
+         (void)SDL_AtomicIncRef(&vulkanCommandBuffer->inFlightFence->referenceCount);
+         *outFence = (SDL_GPUFence *)vulkanCommandBuffer->inFlightFence;
+     }
+-    if (performCleanups && renderer->frameIndex % 120 == 1) SandsMemoryStats(renderer);
++    if ((performCleanups && renderer->frameIndex % 120 == 1) || renderer->sandsReportBlocks) SandsMemoryStats(renderer);
+ 
+     // Mark command buffer as submitted
+     VULKAN_INTERNAL_ReleaseCommandBuffer(vulkanCommandBuffer);

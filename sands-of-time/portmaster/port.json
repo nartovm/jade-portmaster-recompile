@@ -1,0 +1,38 @@
+{
+  "version": 4,
+  "name": "sandsoftime.zip",
+  "items": [
+    "Prince of Persia The Sands of Time.sh",
+    "sandsoftime"
+  ],
+  "items_opt": [],
+  "attr": {
+    "title": "Prince of Persia: The Sands of Time",
+    "porter": [
+      "nartovm"
+    ],
+    "desc": "The Xbox game of 2003 as a native program with Vulkan graphics. You build it on your own computer from your own disc; neither the game nor a built copy of it is available anywhere.",
+    "desc_md": null,
+    "inst": "Built by you with build.sh from the image of your own Xbox disc (American release). The disc's files default.xbe, prince.bf, shaders.bin, MEDIA, SOUND and VIDEO go into ports/sandsoftime/gamedata; build.sh puts them there.",
+    "inst_md": null,
+    "genres": [
+      "action",
+      "adventure",
+      "platformer"
+    ],
+    "image": null,
+    "rtr": false,
+    "exp": true,
+    "runtime": [],
+    "store": [],
+    "availability": "paid",
+    "reqs": [
+      "vulkan",
+      "analog_2"
+    ],
+    "arch": [
+      "aarch64"
+    ],
+    "min_glibc": "2.38"
+  }
+}

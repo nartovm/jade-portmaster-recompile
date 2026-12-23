@@ -1,0 +1,98 @@
+--- a/SDL_gpu_vulkan.c
++++ b/SDL_gpu_vulkan.c
+@@ -60,6 +60,7 @@
+     // Only required to detect devices using Dozen D3D12 driver
+     Uint8 MSFT_layered_driver;
+     // Only required for decoding HDR ASTC textures
++    Uint8 EXT_pipeline_creation_feedback;
+     Uint8 EXT_texture_compression_astc_hdr;
+ } VulkanExtensions;
+ 
+@@ -1139,6 +1140,9 @@
+     VkPhysicalDeviceProperties2KHR physicalDeviceProperties;
+     VkPhysicalDeviceDriverPropertiesKHR physicalDeviceDriverProperties;
+     VkDevice logicalDevice;
++    VkPipelineCache pc;
++    SDL_Mutex *pcLock;
++    SDL_AtomicInt pcReady, pcCheck;
+     Uint8 integratedMemoryNotification;
+     Uint8 outOfDeviceLocalMemoryWarning;
+     Uint8 outofBARMemoryWarning;
+@@ -5178,6 +5182,8 @@
+     SDL_free(renderer->framebuffersToDestroy);
+     SDL_free(renderer->allocationsToDefrag);
+ 
++    if (renderer->pc) renderer->vkDestroyPipelineCache(renderer->logicalDevice, renderer->pc, NULL);
++    SDL_DestroyMutex(renderer->pcLock);
+     SDL_DestroyMutex(renderer->allocatorLock);
+     SDL_DestroyMutex(renderer->disposeLock);
+     if (renderer->presentThread) {
+@@ -6766,7 +6772,12 @@
+     // Pipeline
+ 
+     vkPipelineCreateInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+-    vkPipelineCreateInfo.pNext = NULL;
++    VkPipelineCreationFeedbackEXT feedback = {0};
++    VkPipelineCreationFeedbackCreateInfoEXT feedbackInfo = {
++        .sType = VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO_EXT,
++        .pPipelineCreationFeedback = &feedback
++    };
++    vkPipelineCreateInfo.pNext = renderer->supports.EXT_pipeline_creation_feedback ? &feedbackInfo : NULL;
+     vkPipelineCreateInfo.flags = 0;
+     vkPipelineCreateInfo.stageCount = 2;
+     vkPipelineCreateInfo.pStages = shaderStageCreateInfos;
+@@ -6785,10 +6796,10 @@
+     vkPipelineCreateInfo.basePipelineHandle = VK_NULL_HANDLE;
+     vkPipelineCreateInfo.basePipelineIndex = 0;
+ 
+-    // TODO: enable pipeline caching
++    VkPipelineCache pc = resot_pipeline_cache(renderer);
+     vulkanResult = renderer->vkCreateGraphicsPipelines(
+         renderer->logicalDevice,
+-        resot_pipeline_cache(renderer),
++        pc,
+         1,
+         &vkPipelineCreateInfo,
+         NULL,
+@@ -6808,6 +6819,7 @@
+         CHECK_VULKAN_ERROR_AND_RETURN(vulkanResult, vkCreateGraphicsPipelines, NULL);
+     }
+ 
++    if (pc) SandsCacheCreated(renderer, feedback.flags);
+     SDL_SetAtomicInt(&graphicsPipeline->referenceCount, 0);
+ 
+     if (renderer->debugMode && renderer->supportsDebugUtils && SDL_HasProperty(createinfo->props, SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_NAME_STRING)) {
+@@ -11618,6 +11630,7 @@
+         supports->ext = 1;                   \
+     }
+         CHECK(KHR_swapchain)
++        else CHECK(EXT_pipeline_creation_feedback)
+         else CHECK(KHR_maintenance1) else CHECK(KHR_driver_properties) else CHECK(KHR_portability_subset) else CHECK(MSFT_layered_driver) else CHECK(EXT_texture_compression_astc_hdr)
+ #undef CHECK
+     }
+@@ -11629,6 +11642,7 @@
+ static inline Uint32 GetDeviceExtensionCount(VulkanExtensions *supports)
+ {
+     return (
++        supports->EXT_pipeline_creation_feedback +
+         supports->KHR_swapchain +
+         supports->KHR_maintenance1 +
+         supports->KHR_driver_properties +
+@@ -11649,6 +11663,7 @@
+     CHECK(KHR_swapchain)
+     CHECK(KHR_maintenance1)
+     CHECK(KHR_driver_properties)
++    CHECK(EXT_pipeline_creation_feedback)
+     CHECK(KHR_portability_subset)
+     CHECK(MSFT_layered_driver)
+     CHECK(EXT_texture_compression_astc_hdr)
+@@ -13318,6 +13333,9 @@
+ 
+     SDL_SetAtomicInt(&renderer->memoryAllocations, 0);
+     SDL_SetAtomicInt(&renderer->memoryFrees, 0);
++    renderer->pcLock = SDL_CreateMutex();
++    SDL_SetAtomicInt(&renderer->pcReady, 0);
++    SDL_SetAtomicInt(&renderer->pcCheck, 0);
+     renderer->allocatorLock = SDL_CreateMutex();
+     renderer->disposeLock = SDL_CreateMutex();
+     SandsStartPresent(renderer);

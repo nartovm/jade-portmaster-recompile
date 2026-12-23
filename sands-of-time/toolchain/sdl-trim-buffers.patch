@@ -1,0 +1,275 @@
+--- a/src/gpu/vulkan/SDL_gpu_vulkan.c
++++ b/src/gpu/vulkan/SDL_gpu_vulkan.c
+@@ -534,6 +534,7 @@
+     bool transitioned;
+     bool markedForDestroy; // so that defrag doesn't double-free
+     VulkanUniformBuffer *uniformBufferForDefrag;
++    Uint64 lastUsedFrame;
+ };
+ 
+ struct VulkanBufferContainer
+@@ -545,6 +546,7 @@
+     Uint32 bufferCount;
+ 
+     bool dedicated;
++    bool inCycledList;
+     char *debugName;
+ };
+ 
+@@ -1192,6 +1194,12 @@
+     VulkanUniformBuffer **uniformBufferPool;
+     Uint32 uniformBufferPoolCount;
+     Uint32 uniformBufferPoolCapacity;
++    Uint64 frameIndex;
++    Uint64 trimIdleFrames;
++    Uint32 maxPooledUBOs;
++    VulkanBufferContainer **cycledContainers;
++    Uint32 cycledContainerCount;
++    Uint32 cycledContainerCapacity;
+ 
+     DescriptorSetCache **descriptorSetCachePool;
+     Uint32 descriptorSetCachePoolCount;
+@@ -4285,6 +4293,7 @@
+     buffer->usage = usageFlags;
+     buffer->type = type;
+     buffer->markedForDestroy = false;
++    buffer->lastUsedFrame = renderer->frameIndex;
+     buffer->transitioned = false;
+ 
+     createinfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+@@ -5094,6 +5103,7 @@
+         SDL_free(renderer->uniformBufferPool[i]);
+     }
+     SDL_free(renderer->uniformBufferPool);
++    SDL_free(renderer->cycledContainers);
+ 
+     for (Uint32 i = 0; i < renderer->descriptorSetCachePoolCount; i += 1) {
+         VULKAN_INTERNAL_DestroyDescriptorSetCache(
+@@ -5210,6 +5220,10 @@
+     VulkanRenderer *renderer,
+     DescriptorSetCache *descriptorSetCache)
+ {
++    if (renderer->descriptorSetCachePoolCount >= 16) {
++        VULKAN_INTERNAL_DestroyDescriptorSetCache(renderer, descriptorSetCache);
++        return;
++    }
+     EXPAND_ARRAY_IF_NEEDED(
+         renderer->descriptorSetCachePool,
+         DescriptorSetCache *,
+@@ -6082,22 +6096,32 @@
+     VulkanBufferContainer *container)
+ {
+     VulkanBuffer *buffer;
+-
++    VkDeviceSize size;
++    SDL_GPUBufferUsageFlags usage;
++    VulkanBufferType type;
++
++    SDL_LockMutex(renderer->disposeLock);
+     // If a previously-cycled buffer is available, we can use that.
+     for (Uint32 i = 0; i < container->bufferCount; i += 1) {
+         buffer = container->buffers[i];
+         if (SDL_GetAtomicInt(&buffer->referenceCount) == 0) {
++            buffer->lastUsedFrame = renderer->frameIndex;
+             container->activeBuffer = buffer;
++            SDL_UnlockMutex(renderer->disposeLock);
+             return;
+         }
+     }
++    size = container->activeBuffer->size;
++    usage = container->activeBuffer->usage;
++    type = container->activeBuffer->type;
++    SDL_UnlockMutex(renderer->disposeLock);
+ 
+     // No buffer handle is available, create a new one.
+     buffer = VULKAN_INTERNAL_CreateBuffer(
+         renderer,
+-        container->activeBuffer->size,
+-        container->activeBuffer->usage,
+-        container->activeBuffer->type,
++        size,
++        usage,
++        type,
+         container->dedicated,
+         container->debugName);
+ 
+@@ -6105,6 +6129,7 @@
+         return;
+     }
+ 
++    SDL_LockMutex(renderer->disposeLock);
+     EXPAND_ARRAY_IF_NEEDED(
+         container->buffers,
+         VulkanBuffer *,
+@@ -6115,9 +6140,21 @@
+     container->buffers[container->bufferCount] = buffer;
+     buffer->container = container;
+     buffer->containerIndex = container->bufferCount;
++    buffer->lastUsedFrame = renderer->frameIndex;
+     container->bufferCount += 1;
+-
+     container->activeBuffer = buffer;
++    if (container->bufferCount > 1 && !container->inCycledList) {
++        EXPAND_ARRAY_IF_NEEDED(
++            renderer->cycledContainers,
++            VulkanBufferContainer *,
++            renderer->cycledContainerCount + 1,
++            renderer->cycledContainerCapacity,
++            renderer->cycledContainerCapacity * 2);
++        renderer->cycledContainers[renderer->cycledContainerCount] = container;
++        renderer->cycledContainerCount += 1;
++        container->inCycledList = true;
++    }
++    SDL_UnlockMutex(renderer->disposeLock);
+ }
+ 
+ static void VULKAN_INTERNAL_CycleActiveTexture(
+@@ -6189,6 +6226,7 @@
+         destinationUsageMode,
+         bufferContainer->activeBuffer);
+ 
++    bufferContainer->activeBuffer->lastUsedFrame = renderer->frameIndex;
+     return bufferContainer->activeBuffer;
+ }
+ 
+@@ -7255,6 +7293,19 @@
+ 
+     SDL_LockMutex(renderer->disposeLock);
+ 
++    if (bufferContainer->inCycledList) {
++        for (i = 0; i < renderer->cycledContainerCount; i += 1) {
++            if (renderer->cycledContainers[i] == bufferContainer) {
++                if (i != renderer->cycledContainerCount - 1) {
++                    renderer->cycledContainers[i] = renderer->cycledContainers[renderer->cycledContainerCount - 1];
++                }
++                renderer->cycledContainerCount -= 1;
++                break;
++            }
++        }
++        bufferContainer->inCycledList = false;
++    }
++
+     for (i = 0; i < bufferContainer->bufferCount; i += 1) {
+         VULKAN_INTERNAL_ReleaseBuffer(renderer, bufferContainer->buffers[i]);
+     }
+@@ -8949,6 +9000,7 @@
+             transferBufferContainer);
+     }
+ 
++    transferBufferContainer->activeBuffer->lastUsedFrame = renderer->frameIndex;
+     Uint8 *bufferPointer =
+         transferBufferContainer->activeBuffer->usedRegion->allocation->mapPointer +
+         transferBufferContainer->activeBuffer->usedRegion->resourceOffset;
+@@ -9773,6 +9825,25 @@
+ 
+     commandBuffer = commandPool->inactiveCommandBuffers[commandPool->inactiveCommandBufferCount - 1];
+     commandPool->inactiveCommandBufferCount -= 1;
++    while (commandPool->inactiveCommandBufferCount > 16) {
++        VulkanCommandBuffer *extra = commandPool->inactiveCommandBuffers[0];
++        commandPool->inactiveCommandBuffers[0] = commandPool->inactiveCommandBuffers[commandPool->inactiveCommandBufferCount - 1];
++        commandPool->inactiveCommandBufferCount -= 1;
++        renderer->vkFreeCommandBuffers(renderer->logicalDevice, commandPool->commandPool, 1, &extra->commandBuffer);
++        SDL_free(extra->presentDatas);
++        SDL_free(extra->waitSemaphores);
++        SDL_free(extra->signalSemaphores);
++        SDL_free(extra->usedBuffers);
++        SDL_free(extra->buffersUsedInPendingTransfers);
++        SDL_free(extra->usedTextures);
++        SDL_free(extra->texturesUsedInPendingTransfers);
++        SDL_free(extra->usedSamplers);
++        SDL_free(extra->usedGraphicsPipelines);
++        SDL_free(extra->usedComputePipelines);
++        SDL_free(extra->usedFramebuffers);
++        SDL_free(extra->usedUniformBuffers);
++        SDL_free(extra);
++    }
+ 
+     return commandBuffer;
+ }
+@@ -11084,7 +11155,7 @@
+             (presentData->windowData->frameCounter + 1) % renderer->allowedFramesInFlight;
+     }
+ 
+-    if (performCleanups) {
++    if (performCleanups || renderer->submittedCommandBufferCount >= 8) {
+         for (Sint32 i = renderer->submittedCommandBufferCount - 1; i >= 0; i -= 1) {
+             vulkanResult = renderer->vkGetFenceStatus(
+                 renderer->logicalDevice,
+@@ -11119,6 +11190,52 @@
+             SDL_UnlockMutex(renderer->allocatorLock);
+         }
+ 
++        if (performCleanups) {
++        renderer->frameIndex += 1;
++        if (renderer->trimIdleFrames > 0) {
++            SDL_LockMutex(renderer->disposeLock);
++            for (Sint32 c = (Sint32)renderer->cycledContainerCount - 1; c >= 0; c -= 1) {
++                VulkanBufferContainer *cont = renderer->cycledContainers[c];
++                for (Sint32 bi = (Sint32)cont->bufferCount - 1; bi >= 0; bi -= 1) {
++                    VulkanBuffer *buf = cont->buffers[bi];
++                    if (buf == cont->activeBuffer || buf->markedForDestroy) {
++                        continue;
++                    }
++                    if (SDL_GetAtomicInt(&buf->referenceCount) != 0) {
++                        continue;
++                    }
++                    Uint64 idleLimit = (buf->type == VULKAN_BUFFER_TYPE_GPU && cont->bufferCount <= 2) ? renderer->trimIdleFrames * 4 : renderer->trimIdleFrames;
++                    if (renderer->frameIndex <= buf->lastUsedFrame + idleLimit) {
++                        continue;
++                    }
++                    if ((Uint32)bi != cont->bufferCount - 1) {
++                        cont->buffers[bi] = cont->buffers[cont->bufferCount - 1];
++                        cont->buffers[bi]->containerIndex = (Uint32)bi;
++                    }
++                    cont->bufferCount -= 1;
++                    VULKAN_INTERNAL_ReleaseBuffer(renderer, buf);
++                }
++                if (cont->bufferCount <= 1) {
++                    cont->inCycledList = false;
++                    if ((Uint32)c != renderer->cycledContainerCount - 1) {
++                        renderer->cycledContainers[c] = renderer->cycledContainers[renderer->cycledContainerCount - 1];
++                    }
++                    renderer->cycledContainerCount -= 1;
++                }
++            }
++            SDL_UnlockMutex(renderer->disposeLock);
++            if (renderer->maxPooledUBOs > 0 && renderer->uniformBufferPoolCount > renderer->maxPooledUBOs) {
++                SDL_LockMutex(renderer->acquireUniformBufferLock);
++                while (renderer->uniformBufferPoolCount > renderer->maxPooledUBOs) {
++                    VulkanUniformBuffer *ub = renderer->uniformBufferPool[renderer->uniformBufferPoolCount - 1];
++                    renderer->uniformBufferPoolCount -= 1;
++                    VULKAN_INTERNAL_ReleaseBuffer(renderer, ub->buffer);
++                    SDL_free(ub);
++                }
++                SDL_UnlockMutex(renderer->acquireUniformBufferLock);
++            }
++        }
++        }
+         VULKAN_INTERNAL_PerformPendingDestroys(renderer);
+     }
+ 
+@@ -13153,6 +13270,24 @@
+ 
+     // Create uniform buffer pool
+ 
++    renderer->frameIndex = 0;
++    renderer->trimIdleFrames = 450;
++    renderer->maxPooledUBOs = 128;
++    {
++        const char *trimEnv = SDL_getenv("SDL_GPU_VK_TRIM_FRAMES");
++        if (trimEnv && trimEnv[0]) {
++            int v = SDL_atoi(trimEnv);
++            renderer->trimIdleFrames = v > 0 ? (Uint64)v : 0;
++        }
++        const char *uboEnv = SDL_getenv("SDL_GPU_VK_MAX_UBO_POOL");
++        if (uboEnv && uboEnv[0]) {
++            int v = SDL_atoi(uboEnv);
++            renderer->maxPooledUBOs = v > 0 ? (Uint32)v : 0;
++        }
++    }
++    renderer->cycledContainerCapacity = 16;
++    renderer->cycledContainerCount = 0;
++    renderer->cycledContainers = SDL_calloc(renderer->cycledContainerCapacity, sizeof(VulkanBufferContainer *));
+     renderer->uniformBufferPoolCount = 32;
+     renderer->uniformBufferPoolCapacity = 32;
+     renderer->uniformBufferPool = SDL_malloc(

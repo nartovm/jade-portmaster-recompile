@@ -1,0 +1,232 @@
+--- a/SDL_gpu_vulkan.c
++++ b/SDL_gpu_vulkan.c
+@@ -1164,7 +1164,17 @@
+     Uint32 claimedWindowCapacity;
+ 
+     Uint32 queueFamilyIndex;
++    SDL_Thread *presentThread;
++    SDL_Semaphore *presentStart, *presentDone;
++    WindowData *presentWindow;
++    VkSwapchainKHR presentChain;
++    VkSemaphore presentReady;
++    Uint32 presentIndex;
++    VkResult presentStatus;
++    bool presentPending;
++
+     VkQueue unifiedQueue;
++    VkQueue presentQueue; // Sands: the second queue of the family when there is one
+ 
+     VulkanCommandBuffer **submittedCommandBuffers;
+     Uint32 submittedCommandBufferCount;
+@@ -4994,6 +5004,71 @@
+     return true;
+ }
+ 
++// Port-specific optimization for the single-window Wayland renderer.
++// The worker owns the queue from presentStart until presentDone. No SDL
++// command buffer or stack-backed VkPresentInfoKHR crosses threads.
++static int SDLCALL SandsPresentThread(void *arg)
++{
++    VulkanRenderer *renderer = arg;
++    for (;;) {
++        SDL_WaitSemaphore(renderer->presentStart);
++        if (!renderer->presentWindow) {
++            return 0;
++        }
++        VkPresentInfoKHR info = { 0 };
++        info.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
++        info.waitSemaphoreCount = 1;
++        info.pWaitSemaphores = &renderer->presentReady;
++        info.swapchainCount = 1;
++        info.pSwapchains = &renderer->presentChain;
++        info.pImageIndices = &renderer->presentIndex;
++        renderer->presentStatus = renderer->vkQueuePresentKHR(renderer->presentQueue, &info);
++        SDL_SignalSemaphore(renderer->presentDone);
++    }
++}
++
++// Called under submitLock before another submission, acquisition or idle
++// wait (including swapchain replacement and device destruction).
++static bool SandsFinishPresent(VulkanRenderer *renderer)
++{
++    if (!renderer->presentPending) {
++        return true;
++    }
++    SDL_WaitSemaphore(renderer->presentDone);
++    renderer->presentPending = false;
++    switch (renderer->presentStatus) {
++    case VK_SUCCESS:
++        return true;
++    case VK_ERROR_SURFACE_LOST_KHR:
++        renderer->presentWindow->needsSurfaceRecreate = true;
++        renderer->presentWindow->needsSwapchainRecreate = true;
++        return true;
++    case VK_SUBOPTIMAL_KHR:
++    case VK_ERROR_OUT_OF_DATE_KHR:
++        renderer->presentWindow->needsSwapchainRecreate = true;
++        return true;
++    default:
++        return SDL_SetError("vkQueuePresentKHR %s", VkErrorMessages(renderer->presentStatus));
++    }
++}
++
++static void SandsStartPresent(VulkanRenderer *renderer)
++{
++    if (!SDL_GetHintBoolean("SANDS_ASYNC_PRESENT", false)) {
++        return;
++    }
++    renderer->presentStart = SDL_CreateSemaphore(0);
++    renderer->presentDone = SDL_CreateSemaphore(0);
++    if (renderer->presentStart && renderer->presentDone) {
++        renderer->presentThread = SDL_CreateThread(SandsPresentThread, "sands-present", renderer);
++    }
++    if (!renderer->presentThread) {
++        SDL_DestroySemaphore(renderer->presentStart);
++        SDL_DestroySemaphore(renderer->presentDone);
++        SDL_LogWarn(SDL_LOG_CATEGORY_GPU, "Synchronous presentation: %s", SDL_GetError());
++    }
++}
++
+ static void VULKAN_DestroyDevice(
+     SDL_GPUDevice *device)
+ {
+@@ -5080,6 +5155,13 @@
+ 
+     SDL_DestroyMutex(renderer->allocatorLock);
+     SDL_DestroyMutex(renderer->disposeLock);
++    if (renderer->presentThread) {
++        renderer->presentWindow = NULL;
++        SDL_SignalSemaphore(renderer->presentStart);
++        SDL_WaitThread(renderer->presentThread, NULL);
++        SDL_DestroySemaphore(renderer->presentStart);
++        SDL_DestroySemaphore(renderer->presentDone);
++    }
+     SDL_DestroyMutex(renderer->submitLock);
+     SDL_DestroyMutex(renderer->acquireCommandBufferLock);
+     SDL_DestroyMutex(renderer->acquireUniformBufferLock);
+@@ -10194,6 +10276,13 @@
+         SET_STRING_ERROR_AND_RETURN("Cannot acquire a swapchain texture from an unclaimed window!", false);
+     }
+ 
++    SDL_LockMutex(renderer->submitLock);
++    bool presented = SandsFinishPresent(renderer);
++    SDL_UnlockMutex(renderer->submitLock);
++    if (!presented) {
++        return false;
++    }
++
+     // The command buffer is flagged for cleanup when the swapchain is requested as a cleanup timing mechanism
+     vulkanCommandBuffer->swapchainRequested = true;
+ 
+@@ -10794,6 +10883,7 @@
+ 
+     SDL_LockMutex(renderer->submitLock);
+ 
++    bool presented = SandsFinishPresent(renderer);
+     result = renderer->vkDeviceWaitIdle(renderer->logicalDevice);
+ 
+     if (result != VK_SUCCESS) {
+@@ -10814,7 +10904,7 @@
+ 
+     SDL_UnlockMutex(renderer->submitLock);
+ 
+-    return true;
++    return presented;
+ }
+ 
+ static SDL_GPUFence *VULKAN_SubmitAndAcquireFence(
+@@ -10863,6 +10953,15 @@
+ 
+     SDL_LockMutex(renderer->submitLock);
+ 
++    // Sands: with a queue of its own the present only has to be over before
++    // the next one (acquisition waits for it too); sharing the queue, every
++    // submission waits.
++    if ((renderer->presentQueue == renderer->unifiedQueue || vulkanCommandBuffer->presentDataCount > 0) &&
++        !SandsFinishPresent(renderer)) {
++        SDL_UnlockMutex(renderer->submitLock);
++        return false;
++    }
++
+     // FIXME: Can this just be permanent?
+     for (Uint32 i = 0; i < MAX_PRESENT_COUNT; i += 1) {
+         waitStages[i] = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+@@ -10941,9 +11040,17 @@
+         presentInfo.pImageIndices = &presentData->swapchainImageIndex;
+         presentInfo.pResults = NULL;
+ 
+-        presentResult = renderer->vkQueuePresentKHR(
+-            renderer->unifiedQueue,
+-            &presentInfo);
++        if (renderer->presentThread && vulkanCommandBuffer->presentDataCount == 1) {
++            renderer->presentWindow = presentData->windowData;
++            renderer->presentChain = *presentInfo.pSwapchains;
++            renderer->presentReady = *presentInfo.pWaitSemaphores;
++            renderer->presentIndex = *presentInfo.pImageIndices;
++            renderer->presentPending = true;
++            SDL_SignalSemaphore(renderer->presentStart);
++            presentResult = VK_SUCCESS;
++        } else {
++            presentResult = renderer->vkQueuePresentKHR(renderer->presentQueue, &presentInfo);
++        }
+ 
+         if (presentResult == VK_SUCCESS || presentResult == VK_SUBOPTIMAL_KHR || presentResult == VK_ERROR_OUT_OF_DATE_KHR) {
+             // If presenting, the swapchain is using the in-flight fence
+@@ -12530,15 +12637,30 @@
+     Uint32 extensionCount, i;
+ 
+     VkDeviceQueueCreateInfo queueCreateInfo;
+-    float queuePriority = 1.0f;
++    float queuePriority[2] = { 1.0f, 1.0f };
++    Uint32 sandsFamilies = 0, sandsQueues = 1;
++
++    // Sands: presenting on Mali-G31 under Wayland returns only once the
++    // frame is rendered, and a queue cannot take a submission while it
++    // presents. A second queue of the same family presents instead, so the
++    // next frame's commands go to the GPU without waiting for that.
++    renderer->vkGetPhysicalDeviceQueueFamilyProperties(renderer->physicalDevice, &sandsFamilies, NULL);
++    if (renderer->queueFamilyIndex < sandsFamilies && SDL_GetHintBoolean("SANDS_PRESENT_QUEUE", false)) {
++        VkQueueFamilyProperties *sandsProps = SDL_stack_alloc(VkQueueFamilyProperties, sandsFamilies);
++        renderer->vkGetPhysicalDeviceQueueFamilyProperties(renderer->physicalDevice, &sandsFamilies, sandsProps);
++        if (sandsProps[renderer->queueFamilyIndex].queueCount >= 2) {
++            sandsQueues = 2;
++        }
++        SDL_stack_free(sandsProps);
++    }
+ 
+     queueCreateInfo.sType =
+         VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+     queueCreateInfo.pNext = NULL;
+     queueCreateInfo.flags = 0;
+     queueCreateInfo.queueFamilyIndex = renderer->queueFamilyIndex;
+-    queueCreateInfo.queueCount = 1;
+-    queueCreateInfo.pQueuePriorities = &queuePriority;
++    queueCreateInfo.queueCount = sandsQueues;
++    queueCreateInfo.pQueuePriorities = queuePriority;
+ 
+     // check feature support
+ 
+@@ -12694,6 +12816,15 @@
+         renderer->queueFamilyIndex,
+         0,
+         &renderer->unifiedQueue);
++    renderer->presentQueue = renderer->unifiedQueue;
++    if (sandsQueues == 2) {
++        renderer->vkGetDeviceQueue(
++            renderer->logicalDevice,
++            renderer->queueFamilyIndex,
++            1,
++            &renderer->presentQueue);
++        SDL_LogInfo(SDL_LOG_CATEGORY_GPU, "Sands: presenting on a second queue");
++    }
+ 
+     return 1;
+ }
+@@ -12986,6 +13117,7 @@
+ 
+     renderer->allocatorLock = SDL_CreateMutex();
+     renderer->disposeLock = SDL_CreateMutex();
++    SandsStartPresent(renderer);
+     renderer->submitLock = SDL_CreateMutex();
+     renderer->acquireCommandBufferLock = SDL_CreateMutex();
+     renderer->acquireUniformBufferLock = SDL_CreateMutex();

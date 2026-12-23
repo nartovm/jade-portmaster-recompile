@@ -1,0 +1,46 @@
+/* The shortest step of the game: 1/60 s. The Xbox always stepped by 1/30 s;
+ * the port steps by the measured time of a frame, so the speed is right at any
+ * rate, but the physics were never meant for very small steps: the PC version
+ * is known to break above 60 FPS (palms and ladders the Prince sticks to,
+ * crates that fly off, floors he falls through). Even a room that averages 35
+ * FPS had 6-15 % of its steps shorter than 1/60 s, because the game thread
+ * runs ahead of the picture. It now sleeps the rest, which also leaves the
+ * core to the threads the picture waits for.
+ * SANDS_MIN_STEP_US sets another length, 0 none. */
+#include <stdint.h>
+#include <stdlib.h>
+#include <time.h>
+
+static uint64_t sands_step_now(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u;
+}
+
+/* `elapsed` us of the step are over. Returns the us slept, by which the
+ * caller moves the game's clock, so no time is lost between two steps. */
+static uint64_t sands_step_wait(uint64_t elapsed, uint64_t least)
+{
+    uint64_t start, end, now;
+    if (elapsed >= least) return 0;
+    start = now = sands_step_now();
+    end = start + least - elapsed;
+    while (now < end) {
+        struct timespec rest = { (time_t)((end - now) / 1000000u), (long)((end - now) % 1000000u) * 1000 };
+        nanosleep(&rest, NULL);      /* a signal ends it early */
+        now = sands_step_now();
+    }
+    return now - start;
+}
+
+static uint64_t sands_step_least(void)
+{
+    static uint64_t least = UINT64_MAX;
+    if (least == UINT64_MAX) {
+        const char *e = getenv("SANDS_MIN_STEP_US");
+        least = e && *e >= '0' && *e <= '9' ? strtoull(e, NULL, 10) : 16667;
+        if (least > 100000) least = 16667;
+    }
+    return least;
+}

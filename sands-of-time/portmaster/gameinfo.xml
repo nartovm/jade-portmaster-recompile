@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<gameList>
+  <game>
+    <path>./Prince of Persia The Sands of Time.sh</path>
+    <name>Prince of Persia: The Sands of Time</name>
+    <desc>A prince lets the Sands of Time out of their hourglass, and everyone in the palace turns into a monster. He runs along walls, fights, and turns time back when he falls.</desc>
+    <releasedate>20031106T000000</releasedate>
+    <developer>Ubisoft Montreal</developer>
+    <publisher>Ubisoft</publisher>
+    <genre>Action, Adventure</genre>
+  </game>
+</gameList>

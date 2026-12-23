@@ -1,0 +1,411 @@
+--- a/SDL_gpu_vulkan.c
++++ b/SDL_gpu_vulkan.c
+@@ -603,6 +603,11 @@
+ 
+     VkImage image;
+     VkImageView fullView; // used for samplers and storage reads
++    // Only the game's decoded textures promise a full upload before sampling.
++    bool sandsUpload, sandsUninitialized;
++    Uint32 sandsWidth, sandsHeight;
++    SDL_GPUTextureFormat sandsFormat;
++    Uint64 sandsRetired;
+     VkComponentMapping swizzle;
+     VkImageAspectFlags aspectFlags;
+     Uint32 depth; // used for cleanup only
+@@ -1197,7 +1202,11 @@
+     Uint32 uniformBufferPoolCapacity;
+     Uint64 frameIndex;
+     SDL_AtomicInt memoryAllocations, memoryFrees;
+-    bool sandsReportBlocks;
++    bool sandsReportBlocks, sandsImageTrace;
++    Uint32 sandsPassInterval, sandsPassNumber;
++    VulkanTexture *sandsIdle[32]; // allocatorLock, including retirement and checkout
++    Uint32 sandsCount, sandsHits, sandsCreates;
++    VkDeviceSize sandsBytes;
+     Uint64 trimIdleFrames;
+     Uint32 maxPooledUBOs;
+     VulkanBufferContainer **cycledContainers;
+@@ -3156,6 +3165,9 @@
+     VulkanRenderer *renderer,
+     VulkanTexture *texture)
+ {
++    if (texture->sandsUninitialized) { // released before the first upload
++        (void)SDL_AtomicDecRef(&texture->usedRegion->allocation->referenceCount);
++    }
+     // Clean up subresources
+     for (Uint32 subresourceIndex = 0; subresourceIndex < texture->subresourceCount; subresourceIndex += 1) {
+         if (texture->subresources[subresourceIndex].renderTargetViews != NULL) {
+@@ -3217,6 +3229,81 @@
+     SDL_free(texture);
+ }
+ 
++// Only recycle fully retired images. Their handles are gone and their
++// markedForDestroy bit keeps defrag from dereferencing an old container.
++// Bound both region bytes (including alignment) and pinned 4 MiB blocks.
++static VulkanTexture *SandsPopImage(VulkanRenderer *r, Uint32 i)
++{
++    VulkanTexture *t = r->sandsIdle[i];
++    r->sandsIdle[i] = r->sandsIdle[--r->sandsCount];
++    r->sandsBytes -= t->usedRegion->size;
++    return t;
++}
++
++static void SandsTrimImages(VulkanRenderer *r, bool all)
++{
++    SDL_LockMutex(r->allocatorLock);
++    for (Uint32 i = r->sandsCount; i-- > 0;) {
++        VulkanTexture *t = r->sandsIdle[i];
++        if (all || !t->usedRegion->allocation->availableForAllocation ||
++            r->frameIndex - t->sandsRetired >= 120) {
++            VULKAN_INTERNAL_DestroyTexture(r, SandsPopImage(r, i));
++        }
++    }
++    SDL_UnlockMutex(r->allocatorLock);
++}
++
++static bool SandsKeepImage(VulkanRenderer *r, VulkanTexture *t)
++{
++    if (!t->sandsUpload || t->sandsUninitialized) return false;
++    VulkanMemoryAllocation *a = t->usedRegion->allocation;
++    SDL_LockMutex(r->allocatorLock);
++    bool keep = a->availableForAllocation && a->size == SMALL_ALLOCATION_SIZE &&
++                r->sandsCount < SDL_arraysize(r->sandsIdle) &&
++                r->sandsBytes + t->usedRegion->size <= 2 * 1024 * 1024;
++    if (keep && r->sandsCount) {
++        VulkanMemoryAllocation *first = r->sandsIdle[0]->usedRegion->allocation;
++        VulkanMemoryAllocation *second = NULL;
++        for (Uint32 i = 1; i < r->sandsCount; ++i) {
++            VulkanMemoryAllocation *other = r->sandsIdle[i]->usedRegion->allocation;
++            if (other != first) { second = other; break; }
++        }
++        keep = !second || a == first || a == second;
++    }
++    if (keep) {
++        t->container = NULL;
++        t->sandsRetired = r->frameIndex;
++        r->sandsIdle[r->sandsCount++] = t;
++        r->sandsBytes += t->usedRegion->size;
++    }
++    SDL_UnlockMutex(r->allocatorLock);
++    return keep;
++}
++
++static VulkanTexture *SandsTakeImage(VulkanRenderer *r, const SDL_GPUTextureCreateInfo *ci)
++{
++    for (Uint32 i = r->sandsCount; i-- > 0;) {
++        VulkanTexture *t = r->sandsIdle[i];
++        if (t->sandsFormat != ci->format || t->type != ci->type || t->usage != ci->usage ||
++            t->sandsWidth != ci->width || t->sandsHeight != ci->height ||
++            t->levelCount != ci->num_levels || t->layerCount != ci->layer_count_or_depth ||
++            !t->usedRegion->allocation->availableForAllocation) continue;
++        t->markedForDestroy = false;
++        ++r->sandsHits;
++        return SandsPopImage(r, i);
++    }
++    return NULL;
++}
++
++static bool SandsFullUpload(const SDL_GPUTextureCreateInfo *ci)
++{
++    return ci->props && (ci->type == SDL_GPU_TEXTURETYPE_2D || ci->type == SDL_GPU_TEXTURETYPE_CUBE) &&
++           ci->sample_count == SDL_GPU_SAMPLECOUNT_1 &&
++           ci->usage == (SDL_GPU_TEXTUREUSAGE_SAMPLER |
++                        (ci->num_levels > 1 ? SDL_GPU_TEXTUREUSAGE_COLOR_TARGET : 0)) &&
++           SDL_GetBooleanProperty(ci->props, "sands.full_upload", false);
++}
++
+ static void VULKAN_INTERNAL_DestroyBuffer(
+     VulkanRenderer *renderer,
+     VulkanBuffer *buffer)
+@@ -5078,6 +5165,9 @@
+ static void SandsStartPresent(VulkanRenderer *renderer)
+ {
+     renderer->sandsReportBlocks = SDL_GetHintBoolean("SANDS_TEST_BLOCKS", false);
++    renderer->sandsImageTrace = SDL_GetHintBoolean("SANDS_IMAGE_TRACE", false);
++    const char *interval = SDL_GetHint("SANDS_PASS_TRACE");
++    if (interval && SDL_atoi(interval) > 0) renderer->sandsPassInterval = (Uint32)SDL_atoi(interval);
+     if (!SDL_GetHintBoolean("SANDS_ASYNC_PRESENT", false)) {
+         return;
+     }
+@@ -5109,6 +5199,7 @@
+ 
+     VULKAN_Wait(device->driverData);
+ 
++    SandsTrimImages(renderer, true);
+     SDL_free(renderer->submittedCommandBuffers);
+ 
+     for (Uint32 i = 0; i < renderer->uniformBufferPoolCount; i += 1) {
+@@ -5885,6 +5976,10 @@
+     Uint32 depth = (createinfo->type == SDL_GPU_TEXTURETYPE_3D) ? createinfo->layer_count_or_depth : 1;
+ 
+     VulkanTexture *texture = SDL_calloc(1, sizeof(VulkanTexture));
++    texture->sandsUpload = SandsFullUpload(createinfo);
++    texture->sandsWidth = createinfo->width;
++    texture->sandsHeight = createinfo->height;
++    texture->sandsFormat = createinfo->format;
+     texture->swizzle = SwizzleForSDLFormat(createinfo->format);
+     texture->depth = depth;
+     texture->usage = createinfo->usage;
+@@ -5914,7 +6009,9 @@
+                              SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ)) {
+         vkUsageFlags |= VK_IMAGE_USAGE_SAMPLED_BIT;
+     }
+-    if (createinfo->usage & SDL_GPU_TEXTUREUSAGE_COLOR_TARGET) {
++    // SDL requires COLOR_TARGET for mip generation. vkCmdBlitImage uses
++    // TRANSFER_SRC/DST only. No attachment bit or per-mip views needed.
++    if (!texture->sandsUpload && (createinfo->usage & SDL_GPU_TEXTUREUSAGE_COLOR_TARGET)) {
+         vkUsageFlags |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+     }
+     if (createinfo->usage & SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET) {
+@@ -5943,6 +6040,7 @@
+     imageCreateInfo.pQueueFamilyIndices = NULL;
+     imageCreateInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+ 
++    Uint64 start = renderer->sandsImageTrace ? SDL_GetTicksNS() : 0;
+     vulkanResult = renderer->vkCreateImage(
+         renderer->logicalDevice,
+         &imageCreateInfo,
+@@ -5954,6 +6052,7 @@
+         CHECK_VULKAN_ERROR_AND_RETURN(vulkanResult, vkCreateImage, NULL);
+     }
+ 
++    Uint64 created = start ? SDL_GetTicksNS() : 0;
+     bindResult = VULKAN_INTERNAL_BindMemoryForImage(
+         renderer,
+         texture->image,
+@@ -5969,6 +6068,7 @@
+         SET_STRING_ERROR_AND_RETURN("Unable to bind memory for texture!", NULL);
+     }
+ 
++    Uint64 bound = start ? SDL_GetTicksNS() : 0;
+     texture->usedRegion->vulkanTexture = texture; // lol
+ 
+     if (createinfo->usage & (SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ | SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ)) {
+@@ -6022,7 +6122,7 @@
+                 i,
+                 createinfo->num_levels);
+ 
+-            if (createinfo->usage & SDL_GPU_TEXTUREUSAGE_COLOR_TARGET) {
++            if (!texture->sandsUpload && (createinfo->usage & SDL_GPU_TEXTUREUSAGE_COLOR_TARGET)) {
+                 texture->subresources[subresourceIndex].renderTargetViews = SDL_malloc(
+                     depth * sizeof(VkImageView));
+ 
+@@ -6103,6 +6203,11 @@
+             &nameInfo);
+     }
+ 
++    if (start)
++        SDL_Log("[IMAGE] %ux%u layers=%u mips=%u usage=%x upload=%d us(create/bind/views)=%u/%u/%u",
++                createinfo->width, createinfo->height, layerCount, createinfo->num_levels, (unsigned)vkUsageFlags,
++                texture->sandsUpload, (Uint32)((created-start)/1000), (Uint32)((bound-created)/1000),
++                (Uint32)((SDL_GetTicksNS()-bound)/1000));
+     return texture;
+ }
+ 
+@@ -6274,6 +6379,18 @@
+             level);
+     }
+ 
++    // Record initialization on the upload command buffer. No separate
++    // queue submission, present wait or submission-room fence per image.
++    VulkanTexture *t = textureSubresource->parent;
++    if (t->sandsUninitialized) {
++        if (t->subresourceCount == 1) {
++            VULKAN_INTERNAL_TextureSubresourceMemoryBarrier(renderer, commandBuffer,
++                VULKAN_TEXTURE_USAGE_MODE_UNINITIALIZED, destinationUsageMode, textureSubresource);
++            return textureSubresource;
++        }
++        VULKAN_INTERNAL_TextureTransitionToDefaultUsage(renderer, commandBuffer,
++            VULKAN_TEXTURE_USAGE_MODE_UNINITIALIZED, t);
++    }
+     // always do barrier because of layout transitions
+     VULKAN_INTERNAL_TextureSubresourceTransitionFromDefaultUsage(
+         renderer,
+@@ -7096,13 +7213,28 @@
+     VulkanRenderer *renderer = (VulkanRenderer *)driverData;
+     VulkanTexture *texture;
+     VulkanTextureContainer *container;
++    const bool upload = SandsFullUpload(createinfo);
+ 
+-    texture = VULKAN_INTERNAL_CreateTexture(
+-        renderer,
+-        createinfo);
+-
+-    if (texture == NULL) {
+-        return NULL;
++    // Publish the container before defrag can see the new region. Pin a
++    // fresh allocation until the first upload takes its own transfer ref.
++    Uint64 waiting = upload && renderer->sandsImageTrace ? SDL_GetTicksNS() : 0;
++    if (upload) SDL_LockMutex(renderer->allocatorLock);
++    if (waiting) {
++        Uint64 us = (SDL_GetTicksNS()-waiting)/1000;
++        if (us >= 100) SDL_Log("[IMAGE] allocator wait=%u us", (Uint32)us);
++    }
++    texture = upload ? SandsTakeImage(renderer, createinfo) : NULL;
++    if (!texture) {
++        texture = VULKAN_INTERNAL_CreateTexture(renderer, createinfo);
++        if (!texture) {
++            if (upload) SDL_UnlockMutex(renderer->allocatorLock);
++            return NULL;
++        }
++        if (upload) {
++            ++renderer->sandsCreates;
++            texture->sandsUninitialized = true;
++            (void)SDL_AtomicIncRef(&texture->usedRegion->allocation->referenceCount);
++        }
+     }
+ 
+     container = SDL_malloc(sizeof(VulkanTextureContainer));
+@@ -7130,6 +7262,11 @@
+     texture->container = container;
+     texture->containerIndex = 0;
+ 
++    if (upload) {
++        SDL_UnlockMutex(renderer->allocatorLock);
++        return (SDL_GPUTexture *)container;
++    }
++
+     // Let's transition to the default barrier state, because for some reason Vulkan doesn't let us do that with initialLayout.
+     // Only do this after "container" is set, so the texture
+     // is fully initialized before any Submit that could trigger defrag.
+@@ -7855,6 +7992,13 @@
+     }
+ }
+ 
++// Sands submits rendering and presentation separately. frameIndex advances
++// on swapchain submissions, so both command buffers share a pass sequence.
++static bool SandsTraceFrame(const VulkanRenderer *r)
++{
++    return r->sandsPassInterval && r->frameIndex % r->sandsPassInterval == 0;
++}
++
+ static void VULKAN_BindFragmentSamplers(
+     SDL_GPUCommandBuffer *commandBuffer,
+     Uint32 firstSlot,
+@@ -7867,6 +8011,13 @@
+         VulkanTextureContainer *textureContainer = (VulkanTextureContainer *)textureSamplerBindings[i].texture;
+         VulkanSampler *sampler = (VulkanSampler *)textureSamplerBindings[i].sampler;
+ 
++        VulkanRenderer *r = vulkanCommandBuffer->renderer;
++        if (SandsTraceFrame(r) && !textureContainer->activeTexture->sandsUpload &&
++            (textureContainer->header.info.usage & SDL_GPU_TEXTUREUSAGE_COLOR_TARGET)) {
++            SDL_Log("[PASS] frame=%u pass=%u sample[%u]=%p %ux%u", (Uint32)r->frameIndex,
++                    r->sandsPassNumber, firstSlot + i, (void *)textureContainer,
++                    textureContainer->header.info.width, textureContainer->header.info.height);
++        }
+         if (vulkanCommandBuffer->fragmentSamplerBindings[firstSlot + i] != sampler->sampler) {
+             VULKAN_INTERNAL_TrackSampler(
+                 vulkanCommandBuffer,
+@@ -8232,6 +8383,16 @@
+     renderPassBeginInfo.renderArea.offset.x = 0;
+     renderPassBeginInfo.renderArea.offset.y = 0;
+ 
++    if (SandsTraceFrame(renderer)) {
++        const SDL_GPUColorTargetInfo *c = numColorTargets ? colorTargetInfos : NULL;
++        const SDL_GPUDepthStencilTargetInfo *z = depthStencilTargetInfo;
++        SDL_Log("[PASS] frame=%u pass=%u %ux%u color=%p mip=%u ops=%d/%d depth=%p ops=%d/%d stencil=%d/%d",
++                (Uint32)renderer->frameIndex, ++renderer->sandsPassNumber, framebufferWidth, framebufferHeight,
++                c ? (void *)c->texture : NULL, c ? c->mip_level : 0,
++                c ? (int)c->load_op : -1, c ? (int)c->store_op : -1, z ? (void *)z->texture : NULL,
++                z ? (int)z->load_op : -1, z ? (int)z->store_op : -1,
++                z ? (int)z->stencil_load_op : -1, z ? (int)z->stencil_store_op : -1);
++    }
+     renderer->vkCmdBeginRenderPass(
+         vulkanCommandBuffer->commandBuffer,
+         &renderPassBeginInfo,
+@@ -9096,6 +9257,11 @@
+     VULKAN_INTERNAL_TrackTexture(vulkanCommandBuffer, vulkanTextureSubresource->parent);
+     VULKAN_INTERNAL_TrackTextureTransfer(vulkanCommandBuffer, vulkanTextureSubresource->parent);
+ 
++    VulkanTexture *uploaded = vulkanTextureSubresource->parent;
++    if (uploaded->sandsUninitialized) {
++        uploaded->sandsUninitialized = false;
++        (void)SDL_AtomicDecRef(&uploaded->usedRegion->allocation->referenceCount);
++    }
+     SDL_UnlockRWLock(renderer->defragLock);
+ }
+ 
+@@ -9305,6 +9471,9 @@
+     imageCopy.dstSubresource.baseArrayLayer = destination->layer;
+     imageCopy.dstSubresource.layerCount = 1;
+     imageCopy.dstSubresource.mipLevel = destination->mip_level;
++    if (SandsTraceFrame(renderer))
++        SDL_Log("[PASS] frame=%u copy=%p->%p %ux%u", (Uint32)renderer->frameIndex,
++                (void *)source->texture, (void *)destination->texture, w, h);
+     imageCopy.extent.width = w;
+     imageCopy.extent.height = h;
+     imageCopy.extent.depth = d;
+@@ -9428,11 +9597,13 @@
+             srcTextureSubresource = &container->activeTexture->subresources[srcSubresourceIndex];
+             dstTextureSubresource = &container->activeTexture->subresources[dstSubresourceIndex];
+ 
+-            VULKAN_INTERNAL_TextureSubresourceTransitionFromDefaultUsage(
+-                renderer,
+-                vulkanCommandBuffer,
+-                VULKAN_TEXTURE_USAGE_MODE_COPY_SOURCE,
+-                srcTextureSubresource);
++            // Intermediate levels go straight from blit destination to
++            // source without a round trip through shader-read layout.
++            VULKAN_INTERNAL_TextureSubresourceMemoryBarrier(renderer, vulkanCommandBuffer,
++                container->activeTexture->sandsUpload && level > 1
++                    ? VULKAN_TEXTURE_USAGE_MODE_COPY_DESTINATION
++                    : VULKAN_INTERNAL_DefaultTextureUsageMode(srcTextureSubresource->parent),
++                VULKAN_TEXTURE_USAGE_MODE_COPY_SOURCE, srcTextureSubresource);
+ 
+             VULKAN_INTERNAL_TextureSubresourceTransitionFromDefaultUsage(
+                 renderer,
+@@ -9482,11 +9653,10 @@
+                 VULKAN_TEXTURE_USAGE_MODE_COPY_SOURCE,
+                 srcTextureSubresource);
+ 
+-            VULKAN_INTERNAL_TextureSubresourceTransitionToDefaultUsage(
+-                renderer,
+-                vulkanCommandBuffer,
+-                VULKAN_TEXTURE_USAGE_MODE_COPY_DESTINATION,
+-                dstTextureSubresource);
++            if (!container->activeTexture->sandsUpload || level + 1 == container->header.info.num_levels) {
++                VULKAN_INTERNAL_TextureSubresourceTransitionToDefaultUsage(renderer, vulkanCommandBuffer,
++                    VULKAN_TEXTURE_USAGE_MODE_COPY_DESTINATION, dstTextureSubresource);
++            }
+ 
+             VULKAN_INTERNAL_TrackTexture(vulkanCommandBuffer, srcTextureSubresource->parent);
+             VULKAN_INTERNAL_TrackTexture(vulkanCommandBuffer, dstTextureSubresource->parent);
+@@ -10715,11 +10885,11 @@
+ {
+     SDL_LockMutex(renderer->disposeLock);
+ 
++    SandsTrimImages(renderer, false);
+     for (Sint32 i = renderer->texturesToDestroyCount - 1; i >= 0; i -= 1) {
+         if (SDL_GetAtomicInt(&renderer->texturesToDestroy[i]->referenceCount) == 0) {
+-            VULKAN_INTERNAL_DestroyTexture(
+-                renderer,
+-                renderer->texturesToDestroy[i]);
++            VulkanTexture *t = renderer->texturesToDestroy[i];
++            if (!SandsKeepImage(renderer, t)) VULKAN_INTERNAL_DestroyTexture(renderer, t);
+ 
+             renderer->texturesToDestroy[i] = renderer->texturesToDestroy[renderer->texturesToDestroyCount - 1];
+             renderer->texturesToDestroyCount -= 1;
+@@ -11056,11 +11226,13 @@
+             used += a->allocations[j]->usedSpace;
+         }
+     }
++    Uint32 created = renderer->sandsCreates, hits = renderer->sandsHits;
++    Uint32 idle = renderer->sandsCount, kib = (Uint32)(renderer->sandsBytes >> 10);
+     SDL_UnlockMutex(renderer->allocatorLock);
+-    SDL_Log("[SANDS] Vulkan blocks=%u reserved_kib=%u used_kib=%u submitted=%u vk_alloc=%d vk_free=%d images=%u uploads=%u",
++    SDL_Log("[SANDS] Vulkan blocks=%u reserved_kib=%u used_kib=%u submitted=%u vk_alloc=%d vk_free=%d images=%u uploads=%u sampled_new=%u reused=%u idle=%u idle_kib=%u",
+             blocks, (Uint32)(bytes >> 10), (Uint32)(used >> 10),
+             (unsigned)renderer->submittedCommandBufferCount,
+-            SDL_GetAtomicInt(&renderer->memoryAllocations), SDL_GetAtomicInt(&renderer->memoryFrees), images, uploads);
++            SDL_GetAtomicInt(&renderer->memoryAllocations), SDL_GetAtomicInt(&renderer->memoryFrees), images, uploads, created, hits, idle, kib);
+ }
+ 
+ static bool SandsSubmit(SDL_GPUCommandBuffer *commandBuffer, SDL_GPUFence **outFence)
+@@ -11254,6 +11426,7 @@
+ 
+         if (performCleanups) {
+         renderer->frameIndex += 1;
++        renderer->sandsPassNumber = 0;
+         if (renderer->trimIdleFrames > 0) {
+             SDL_LockMutex(renderer->disposeLock);
+             for (Sint32 c = (Sint32)renderer->cycledContainerCount - 1; c >= 0; c -= 1) {

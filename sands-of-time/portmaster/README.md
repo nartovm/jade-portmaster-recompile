@@ -1,0 +1,40 @@
+## Notes
+
+This port was built on your own computer from the image of your own Xbox disc.
+It contains the game's code and, in `gamedata`, the game's files: keep it to
+yourself.
+
+It needs two sticks, Vulkan and Wayland, and 1 GB of memory. It was made for
+the R36S with Arch R 3.2.0 and has not been tried anywhere else.
+
+Your saves and settings are in `sandsoftime/conf`. An update leaves them alone.
+If something goes wrong, `log.txt` and `conf/logs` say what.
+
+Thanks to the reSOT contributors for rePOP, the port this one grew from, to
+sp00nz for xboxrecomp, which translates the code, and to the authors of xemu
+for the model of the Xbox's sound chip.
+
+## Controls
+
+The buttons do what their labels say; the console's menu can change that for
+each game. In the game, *reSOT Options → Controls* assigns every action anew.
+
+| Button | Action |
+|--|--|
+| Left stick | Move |
+| Right stick | Camera; pressed, back behind the Prince |
+| A | Jump, confirm |
+| X | Sword |
+| Y | Dagger |
+| B | Cancel, let go |
+| R2 | Special: run along a wall, block |
+| L2 | Turn time back |
+| L1 | The wide view |
+| R1 | Look through the Prince's eyes |
+| Start | Pause |
+| L3 + R3 | Show or hide the frame counter |
+| Select + Start, held for a second | Leave the game |
+
+## Compile
+
+The README of the folder `sands-of-time` in the repository says how.

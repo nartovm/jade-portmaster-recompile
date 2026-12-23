@@ -1,0 +1,209 @@
+--- a/src/gpu/vulkan/SDL_gpu_vulkan.c
++++ b/src/gpu/vulkan/SDL_gpu_vulkan.c
+@@ -1095,7 +1095,6 @@
+     Sint32 usedUniformBufferCapacity;
+ 
+     VulkanFenceHandle *inFlightFence;
+-    bool autoReleaseFence;
+ 
+     bool swapchainRequested;
+     bool isDefrag; // Whether this CB was created for defragging
+@@ -1195,6 +1194,7 @@
+     Uint32 uniformBufferPoolCount;
+     Uint32 uniformBufferPoolCapacity;
+     Uint64 frameIndex;
++    SDL_AtomicInt memoryAllocations, memoryFrees;
+     Uint64 trimIdleFrames;
+     Uint32 maxPooledUBOs;
+     VulkanBufferContainer **cycledContainers;
+@@ -1828,6 +1828,7 @@
+      */
+     SDL_free(allocation->usedRegions);
+ 
++    SDL_AddAtomicInt(&renderer->memoryFrees, 1);
+     renderer->vkFreeMemory(
+         renderer->logicalDevice,
+         allocation->memory,
+@@ -1910,6 +1911,7 @@
+         return 0;
+     }
+ 
++    SDL_AddAtomicInt(&renderer->memoryAllocations, 1);
+     // Persistent mapping for host-visible memory
+     if (isHostVisible) {
+         result = renderer->vkMapMemory(
+@@ -9943,7 +9945,6 @@
+     SDL_zeroa(commandBuffer->readOnlyComputeStorageTextures);
+     SDL_zeroa(commandBuffer->readOnlyComputeStorageBuffers);
+ 
+-    commandBuffer->autoReleaseFence = true;
+ 
+     commandBuffer->swapchainRequested = false;
+     commandBuffer->isDefrag = 0;
+@@ -9953,7 +9954,7 @@
+      */
+     result = renderer->vkResetCommandBuffer(
+         commandBuffer->commandBuffer,
+-        VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT);
++        0); // Keep recording storage for reuse. Cancellation still releases it.
+ 
+     CHECK_VULKAN_ERROR_AND_RETURN(result, vkResetCommandBuffer, NULL);
+ 
+@@ -10786,7 +10787,7 @@
+     VulkanCommandBuffer *commandBuffer,
+     bool cancel)
+ {
+-    if (commandBuffer->autoReleaseFence) {
++    if (!cancel) {
+         VULKAN_ReleaseFence(
+             (SDL_GPURenderer *)renderer,
+             (SDL_GPUFence *)commandBuffer->inFlightFence);
+@@ -10978,15 +10979,21 @@
+     return presented;
+ }
+ 
++// A caller can release a signalled fence before the next cleanup pass.
++// Keep the submission's own ref until CleanCommandBuffer, otherwise the
++// next vkResetFences can hide completion from the retirement list.
++static bool SandsSubmit(SDL_GPUCommandBuffer *commandBuffer, SDL_GPUFence **outFence);
++
++static bool VULKAN_Submit(SDL_GPUCommandBuffer *commandBuffer)
++{
++    return SandsSubmit(commandBuffer, NULL);
++}
++
+ static SDL_GPUFence *VULKAN_SubmitAndAcquireFence(
+     SDL_GPUCommandBuffer *commandBuffer)
+ {
+-    VulkanCommandBuffer *vulkanCommandBuffer = (VulkanCommandBuffer *)commandBuffer;
+-    vulkanCommandBuffer->autoReleaseFence = false;
+-    if (!VULKAN_Submit(commandBuffer)) {
+-        return NULL;
+-    }
+-    return (SDL_GPUFence *)vulkanCommandBuffer->inFlightFence;
++    SDL_GPUFence *fence = NULL;
++    return SandsSubmit(commandBuffer, &fence) ? fence : NULL;
+ }
+ 
+ static void VULKAN_INTERNAL_ReleaseCommandBuffer(VulkanCommandBuffer *vulkanCommandBuffer)
+@@ -11005,8 +11012,43 @@
+     renderer->submittedCommandBufferCount += 1;
+ }
+ 
+-static bool VULKAN_Submit(
+-    SDL_GPUCommandBuffer *commandBuffer)
++// submittedCommandBuffers is unordered. At the limit wait for any one
++// completed submission, including during uploads with no swapchain image.
++enum { SANDS_MAX_SUBMITTED = 8 };
++static bool SandsSubmissionRoom(VulkanRenderer *renderer)
++{
++    VkFence pending[SANDS_MAX_SUBMITTED];
++    if (renderer->submittedCommandBufferCount < SANDS_MAX_SUBMITTED) return true;
++    for (Uint32 i = 0; i < SANDS_MAX_SUBMITTED; ++i) {
++        pending[i] = renderer->submittedCommandBuffers[i]->inFlightFence->fence;
++    }
++    VkResult result = renderer->vkWaitForFences(renderer->logicalDevice,
++        SANDS_MAX_SUBMITTED, pending, VK_FALSE, SDL_MAX_UINT64);
++    CHECK_VULKAN_ERROR_AND_RETURN(result, vkWaitForFences, false);
++    return true;
++}
++
++static void SandsMemoryStats(VulkanRenderer *renderer)
++{
++    Uint64 bytes = 0, used = 0;
++    Uint32 blocks = 0;
++    SDL_LockMutex(renderer->allocatorLock);
++    for (Uint32 i = 0; i < VK_MAX_MEMORY_TYPES; ++i) {
++        VulkanMemorySubAllocator *a = &renderer->memoryAllocator->subAllocators[i];
++        blocks += a->allocationCount;
++        for (Uint32 j = 0; j < a->allocationCount; ++j) {
++            bytes += a->allocations[j]->size;
++            used += a->allocations[j]->usedSpace;
++        }
++    }
++    SDL_UnlockMutex(renderer->allocatorLock);
++    SDL_Log("[SANDS] Vulkan blocks=%u reserved_kib=%u used_kib=%u submitted=%u vk_alloc=%d vk_free=%d",
++            blocks, (Uint32)(bytes >> 10), (Uint32)(used >> 10),
++            (unsigned)renderer->submittedCommandBufferCount,
++            SDL_GetAtomicInt(&renderer->memoryAllocations), SDL_GetAtomicInt(&renderer->memoryFrees));
++}
++
++static bool SandsSubmit(SDL_GPUCommandBuffer *commandBuffer, SDL_GPUFence **outFence)
+ {
+     VulkanCommandBuffer *vulkanCommandBuffer = (VulkanCommandBuffer *)commandBuffer;
+     VulkanRenderer *renderer = vulkanCommandBuffer->renderer;
+@@ -11023,6 +11065,11 @@
+         renderer->claimedWindowCount == 0;
+ 
+     SDL_LockMutex(renderer->submitLock);
++
++    if (!SandsSubmissionRoom(renderer)) {
++        SDL_UnlockMutex(renderer->submitLock);
++        return false;
++    }
+ 
+     // Sands: with a queue of its own the present only has to be over before
+     // the next one (acquisition waits for it too); sharing the queue, every
+@@ -11155,7 +11202,7 @@
+             (presentData->windowData->frameCounter + 1) % renderer->allowedFramesInFlight;
+     }
+ 
+-    if (performCleanups || renderer->submittedCommandBufferCount >= 8) {
++    if (performCleanups || renderer->submittedCommandBufferCount >= SANDS_MAX_SUBMITTED) {
+         for (Sint32 i = renderer->submittedCommandBufferCount - 1; i >= 0; i -= 1) {
+             vulkanResult = renderer->vkGetFenceStatus(
+                 renderer->logicalDevice,
+@@ -11239,6 +11286,12 @@
+         VULKAN_INTERNAL_PerformPendingDestroys(renderer);
+     }
+ 
++    if (outFence) {
++        (void)SDL_AtomicIncRef(&vulkanCommandBuffer->inFlightFence->referenceCount);
++        *outFence = (SDL_GPUFence *)vulkanCommandBuffer->inFlightFence;
++    }
++    if (performCleanups && renderer->frameIndex % 120 == 1) SandsMemoryStats(renderer);
++
+     // Mark command buffer as submitted
+     VULKAN_INTERNAL_ReleaseCommandBuffer(vulkanCommandBuffer);
+ 
+@@ -11262,7 +11315,6 @@
+         VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT);
+     CHECK_VULKAN_ERROR_AND_RETURN(result, vkResetCommandBuffer, false);
+ 
+-    vulkanCommandBuffer->autoReleaseFence = false;
+     SDL_LockMutex(renderer->submitLock);
+     VULKAN_INTERNAL_CleanCommandBuffer(renderer, vulkanCommandBuffer, true);
+     SDL_UnlockMutex(renderer->submitLock);
+@@ -11484,6 +11536,23 @@
+     VkImageCreateFlags createFlags = 0;
+     VkImageFormatProperties properties;
+     VkResult vulkanResult;
++
++    // Sands filters packed textures and generates their mips via linear
++    // vkCmdBlitImage. Image usage alone doesn't guarantee these features.
++    if ((usage & SDL_GPU_TEXTUREUSAGE_SAMPLER) &&
++        (format == SDL_GPU_TEXTUREFORMAT_B5G6R5_UNORM ||
++         format == SDL_GPU_TEXTUREFORMAT_B5G5R5A1_UNORM ||
++         format == SDL_GPU_TEXTUREFORMAT_B4G4R4A4_UNORM)) {
++        VkFormatProperties props;
++        VkFormatFeatureFlags needed = VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
++        if (usage & SDL_GPU_TEXTUREUSAGE_COLOR_TARGET) {
++            needed |= VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
++        }
++        renderer->vkGetPhysicalDeviceFormatProperties(renderer->physicalDevice, vulkanFormat, &props);
++        if ((props.optimalTilingFeatures & needed) != needed) {
++            return false;
++        }
++    }
+ 
+     if (usage & SDL_GPU_TEXTUREUSAGE_SAMPLER) {
+         vulkanUsage |= VK_IMAGE_USAGE_SAMPLED_BIT;
+@@ -13232,6 +13301,8 @@
+ 
+     // Threading
+ 
++    SDL_SetAtomicInt(&renderer->memoryAllocations, 0);
++    SDL_SetAtomicInt(&renderer->memoryFrees, 0);
+     renderer->allocatorLock = SDL_CreateMutex();
+     renderer->disposeLock = SDL_CreateMutex();
+     SandsStartPresent(renderer);
