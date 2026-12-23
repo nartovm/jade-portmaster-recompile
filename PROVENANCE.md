@@ -64,8 +64,8 @@ stays on the console, in the folder with your saves.
 
 ## Names
 
-*Prince of Persia*, *The Sands of Time*, *Warrior Within* and *The Two Thrones*
-are trademarks of Ubisoft Entertainment. They are used here to say which game a
-port is for. This project has no connection with Ubisoft or with Microsoft.
+*Prince of Persia* and *The Sands of Time* are trademarks of Ubisoft
+Entertainment. They are used here to say which game the port is for. This project
+has no connection with Ubisoft or with Microsoft.
 
 If something here is yours and should not be, say so in an issue: it will go.

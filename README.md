@@ -1,18 +1,15 @@
-# Prince of Persia for PortMaster, recompiled from your own disc
+# Prince of Persia: The Sands of Time for PortMaster, recompiled from your own disc
 
-Three Xbox games about the Prince as native programs for small ARM handhelds.
-There is no emulator inside: the game's own code is translated from x86 to C on
-your computer, compiled for the console, and drawn by its GPU through Vulkan.
+The Xbox game of 2003 as a native program for small ARM handhelds. There is no
+emulator inside: the game's own code is translated from x86 to C on your
+computer, compiled for the console, and drawn by its GPU through Vulkan.
 
 **There is no game here, and no built copy of one.** This repository has the
 recipe: scripts that turn the image of your own Xbox disc into a port, and all
 we wrote to make it run well on four small cores and 1 GB of memory.
 
-| Game | Folder | State |
-|---|---|---|
-| The Sands of Time, 2003 | [sands-of-time](sands-of-time/) | plays on the R36S at 640×480, 27 to 53 frames a second |
-| Warrior Within, 2004 | [warrior-within](warrior-within/) | planned, nothing there yet |
-| The Two Thrones, 2005 | [the-two-thrones](the-two-thrones/) | planned, nothing there yet |
+The port is in the folder [sands-of-time](sands-of-time/). On the R36S it plays at
+640×480, 27 to 53 frames a second.
 
 *По-русски: [README.ru.md](README.ru.md)*
 
@@ -61,6 +58,6 @@ not be here: files of the game, its texts, lines of its translated code,
 pictures, home addresses and keys. Bug reports are welcome; please leave saved
 games and the built program out of them.
 
-*Prince of Persia* and the names of the three games are trademarks of Ubisoft
+*Prince of Persia* and *The Sands of Time* are trademarks of Ubisoft
 Entertainment. This is a fan project with no connection to Ubisoft, Microsoft or
 the PortMaster team.
