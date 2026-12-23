@@ -91,21 +91,32 @@ static SDL_GPUShader *sands_key_shader(const NgPipelineKey *key)
     return sands_fast_shader(key->sands_fast);
 }
 
-static uint32_t sands_fast_draw(const NgDraw *d, const uint8_t *inputs, uint32_t ninputs)
+/* The same for vertices that the runtime has transformed itself. */
+static int sands_vertices_q_is_one(const HwVertex *vertices, uint32_t count, unsigned level)
+{
+    for (uint32_t i = 0; i < count; i++)
+        if (vertices[i].tex[level][3] != 1.0f) return 0;
+    return count != 0;
+}
+
+/* vertices: transformed by the runtime (shaders 6 and 8), NULL for a draw with
+ * a vertex program (5 and 7). */
+static uint32_t sands_fast_draw(const NgDraw *d, const uint8_t *inputs, uint32_t ninputs, const HwVertex *vertices, uint32_t count)
 {
     SandsFastState s;
     uint32_t mode;
-    if (d->key.shader != 5 && d->key.shader != 7) return 0;
+    if (d->key.shader < 5 || d->key.shader > 8) return 0;
     s_fast.simple++;
-    if (!s_fast.on || !d->key.translated_vs) return 0;
-    s.alpha_test = d->key.shader == 7;
+    if (!s_fast.on || (!vertices && !d->key.translated_vs)) return 0;
+    s.alpha_test = d->key.shader >= 7;
     s.alpha_func = d->pc.atest[1];
     s.mask = d->key.mask; s.blend = d->key.blend; s.src = d->key.src; s.dst = d->key.dst;
     s.color_in = d->pc.cw[0][0]; s.alpha_in = d->pc.cw[0][1]; s.color_out = d->pc.cw[0][2];
     s.final0 = d->pc.ctl[2];
     s.textured = d->pc.tscale[0][2] > 0.5f;
     s.unit_scale = d->pc.tscale[0][0] == 1.0f && d->pc.tscale[0][1] == 1.0f;
-    s.q_is_one = s.textured && s.unit_scale && sands_q_is_one(d->key.translated_vs, inputs, ninputs);
+    s.q_is_one = s.textured && s.unit_scale &&
+                 (vertices ? sands_vertices_q_is_one(vertices, count, 0) : sands_q_is_one(d->key.translated_vs, inputs, ninputs));
     s.border = d->pc.ctl[1] && (d->pc.border_info[0][2] != 0 || d->pc.border_info[0][3] != 0);
     s.shadow = d->pc.misc[1] & 1;
     s.opaque_texture = d->pc.misc[2] & 1;

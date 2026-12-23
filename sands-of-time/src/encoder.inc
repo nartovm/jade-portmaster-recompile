@@ -787,6 +787,7 @@ static void sands_encoder_stats(uint32_t frames)
         sands_followup_stats(frames);
         sands_dead_stats(frames);
         sands_level_stats(frames);
+        sands_screen_stats(frames);
         sands_late_stats(frames);
     }
     direct = s_enc.direct_presents; seg = s_enc.segment_hits;

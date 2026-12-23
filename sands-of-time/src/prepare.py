@@ -3900,7 +3900,7 @@ void sub_003CDD97(void)
             for name in ('texture16.h', 'texture_formats.inc', 'pso_policy.h'):
                 emit(src.parent.relative_to(up) / name, Path(__file__).with_name(name).read_bytes())
             text = uitext.native(hidden.native(level.native(fastps.native(followup.native(text)))))
-            for name in ('discard.h', 'followup.inc', 'late_pass.inc', 'fast_ps.h', 'fast_ps.inc', 'border.h', 'border.inc', 'composite.inc', 'level.h', 'level.inc', 'hidden.h', 'hidden.inc', 'ui_sheet.h', 'ui_sheet.inc'):
+            for name in ('discard.h', 'followup.inc', 'late_pass.inc', 'fast_ps.h', 'fast_ps.inc', 'border.h', 'border.inc', 'composite.inc', 'screen_copy.h', 'screen_copy.inc', 'level.h', 'level.inc', 'hidden.h', 'hidden.inc', 'ui_sheet.h', 'ui_sheet.inc'):
                 emit(src.parent.relative_to(up) / name, Path(__file__).with_name(name).read_bytes())
             emit(src.parent.relative_to(up) / 'compact.h', Path(__file__).with_name('compact.h').read_bytes())
             data = compact.native(hotpaths.small_programs(hotpaths.textures(hotpaths.uniforms(text)))).encode()

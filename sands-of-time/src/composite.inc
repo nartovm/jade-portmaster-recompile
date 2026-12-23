@@ -48,9 +48,7 @@ static int sands_level_q_is_one(const NgDraw *d, unsigned level, const uint8_t *
 {
     const NgTranslatedVertex *vs = d->key.translated_vs;
     if (vs) return sands_output_is_one(sands_vs_w(vs->words, vs->count, 9 + level), inputs, ninputs);
-    for (uint32_t i = 0; i < count; i++)
-        if (vertices[i].tex[level][3] != 1.0f) return 0;
-    return count != 0;
+    return sands_vertices_q_is_one(vertices, count, level);
 }
 
 static uint32_t sands_composite_plain(NgDraw *d, const uint8_t *inputs, uint32_t ninputs, const HwVertex *vertices, uint32_t count)

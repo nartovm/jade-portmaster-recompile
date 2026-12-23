@@ -1,0 +1,60 @@
+--- a/SDL_gpu_vulkan.c
++++ b/SDL_gpu_vulkan.c
+@@ -1203,6 +1203,7 @@
+     Uint64 frameIndex;
+     SDL_AtomicInt memoryAllocations, memoryFrees;
+     bool sandsReportBlocks, sandsImageTrace;
++    bool sandsVertexTextures; // vertex programs may read textures: barriers name their stage too
+     Uint32 sandsPassInterval, sandsPassNumber;
+     VulkanTexture *sandsIdle[32]; // allocatorLock, including retirement and checkout
+     Uint32 sandsCount, sandsHits, sandsCreates;
+@@ -2739,6 +2740,15 @@
+     buffer->transitioned = true;
+ }
+ 
++/* Who reads a sampled texture. A barrier that names the vertex shader makes all vertex work after
++ * it wait for the pixels before it, so a tile based GPU runs every pass from beginning to end by
++ * itself. Without it the vertex work of the next passes, and of the next frame, runs beside the
++ * pixels of this one. No vertex program of this port reads a texture. */
++static VkPipelineStageFlags SandsSampleStages(VulkanRenderer *renderer)
++{
++    return VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | (renderer->sandsVertexTextures ? VK_PIPELINE_STAGE_VERTEX_SHADER_BIT : 0);
++}
++
+ static void VULKAN_INTERNAL_TextureMemoryBarrier(
+     VulkanRenderer *renderer,
+     VulkanCommandBuffer *commandBuffer,
+@@ -2782,7 +2792,7 @@
+         memoryBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+         memoryBarrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+     } else if (sourceUsageMode == VULKAN_TEXTURE_USAGE_MODE_SAMPLER) {
+-        srcStages = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
++        srcStages = SandsSampleStages(renderer);
+         memoryBarrier.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+         memoryBarrier.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+     } else if (sourceUsageMode == VULKAN_TEXTURE_USAGE_MODE_GRAPHICS_STORAGE_READ) {
+@@ -2819,7 +2829,7 @@
+         memoryBarrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+         memoryBarrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+     } else if (destinationUsageMode == VULKAN_TEXTURE_USAGE_MODE_SAMPLER) {
+-        dstStages = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
++        dstStages = SandsSampleStages(renderer);
+         memoryBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+         memoryBarrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+     } else if (destinationUsageMode == VULKAN_TEXTURE_USAGE_MODE_GRAPHICS_STORAGE_READ) {
+@@ -5165,6 +5175,7 @@
+ static void SandsStartPresent(VulkanRenderer *renderer)
+ {
+     renderer->sandsReportBlocks = SDL_GetHintBoolean("SANDS_TEST_BLOCKS", false);
++    renderer->sandsVertexTextures = !SDL_GetHintBoolean("SANDS_VERTEX_AHEAD", true);
+     renderer->sandsImageTrace = SDL_GetHintBoolean("SANDS_IMAGE_TRACE", false);
+     const char *interval = SDL_GetHint("SANDS_PASS_TRACE");
+     if (interval && SDL_atoi(interval) > 0) renderer->sandsPassInterval = (Uint32)SDL_atoi(interval);
+@@ -7192,6 +7203,7 @@
+     vulkanShader->entrypointName = SDL_strdup(entrypoint);
+     vulkanShader->stage = createinfo->stage;
+     vulkanShader->numSamplers = createinfo->num_samplers;
++    if (createinfo->stage == SDL_GPU_SHADERSTAGE_VERTEX && createinfo->num_samplers) renderer->sandsVertexTextures = true;
+     vulkanShader->numStorageTextures = createinfo->num_storage_textures;
+     vulkanShader->numStorageBuffers = createinfo->num_storage_buffers;
+     vulkanShader->numUniformBuffers = createinfo->num_uniform_buffers;

@@ -78,10 +78,16 @@ def native(text):
                 '        }\n'
                 '        if (!ready[i] && sands_ps_reference(')
     text = edit(text, '            NgPipelineKey reference = B->queued[i].key;\n            Uint64 start = SDL_GetPerformanceCounter();\n',
-                '            NgPipelineKey reference = B->queued[i].key;\n            reference.sands_fast = 0;\n'
+                '            NgPipelineKey reference = B->queued[i].key;\n'
+                '            /* Without a vertex program the fast one is no more to compile. */\n'
+                '            if (reference.translated_vs || reference.composite) reference.sands_fast = 0;\n'
                 '            Uint64 start = SDL_GetPerformanceCounter();\n')
+    text = edit(text, '                reference_draw[i] = 1;\n                ready[i] = ng_pipeline(&reference,0);\n            }\n',
+                '                reference_draw[i] = 1;\n                ready[i] = ng_pipeline(&reference,0);\n            }\n'
+                '            if (!ready[i] && reference.sands_fast) {\n'
+                '                reference.sands_fast = 0;\n                ready[i] = ng_pipeline(&reference,0);\n            }\n')
     text = edit(text, '    draw->vc.fogp[0] = s_gpu.fog_param[0]; draw->vc.fogp[1] = s_gpu.fog_param[1];\n',
-                '    draw->key.sands_fast = draw->key.composite ? sands_composite_plain(draw,inputs,ninputs,NULL,0) : sands_fast_draw(draw,inputs,ninputs);\n'
+                '    draw->key.sands_fast = draw->key.composite ? sands_composite_plain(draw,inputs,ninputs,NULL,0) : sands_fast_draw(draw,inputs,ninputs,NULL,0);\n'
                 '    draw->vc.fogp[0] = s_gpu.fog_param[0]; draw->vc.fogp[1] = s_gpu.fog_param[1];\n')
     text = edit(text, '        fprintf(stderr,"[HW native] cold reference waits: %llu, %.1f ms total (draws preserved)\\n",\n',
                 '        sands_fast_stats();\n'
@@ -102,7 +108,17 @@ def native(text):
                 '        if (ci.props) SDL_DestroyProperties(ci.props);\n')
     text = edit(text, '    return s_ng.samplers[u][v][idx];\n}\n',
                 '    return s_ng.samplers[u][v][idx];\n}\n'
-                'static SDL_GPUSampler *ng_sampler(const Texture *t) { return ng_sampler_border(t, 0); }\n#include "composite.inc"\n')
+                'static SDL_GPUSampler *ng_sampler(const Texture *t) { return ng_sampler_border(t, 0); }\n#include "composite.inc"\n#include "screen_copy.inc"\n')
+    text = edit(text, '    NgDraw draw = {0};\n    uint32_t bytes = count*sizeof(HwVertex);\n',
+                '    NgDraw draw = {0};\n    int copy = 0;\n    float copy_scale[2];\n    uint32_t bytes = count*sizeof(HwVertex);\n')
+    text = edit(text, '    if(draw.key.shader==0) draw.key.specialized_ps=ng_specialized_ps(&draw.pc); /* RE-SoT */\n',
+                '    if (draw.key.shader) draw.key.sands_fast = sands_fast_draw(&draw,NULL,0,vertices,count);\n'
+                '    else if (!(copy = sands_screen_copy(&draw,vertices,count,copy_scale)))\n'
+                '        draw.key.specialized_ps=ng_specialized_ps(&draw.pc); /* RE-SoT */\n')
+    text = edit(text, '    memcpy(s_ng.queued_vertices+s_ng.queued_bytes,vertices,bytes);\n    s_ng.queued_bytes += bytes;\n',
+                '    memcpy(s_ng.queued_vertices+s_ng.queued_bytes,vertices,bytes);\n'
+                '    if (copy) sands_copy_vertices((HwVertex *)(s_ng.queued_vertices + draw.offset), count, copy, copy_scale[0], copy_scale[1]);\n'
+                '    s_ng.queued_bytes += bytes;\n')
     text = edit(text, '        if (t->valid && !tex_size_from_format(t->color)) {\n'
                 '            pc->tscale[0][0] = 1.0f/t->width; pc->tscale[0][1] = 1.0f/t->height;\n        }\n',
                 '        if (t->valid && !tex_size_from_format(t->color)) sands_texel_scale(pc, 0, t, image);\n')

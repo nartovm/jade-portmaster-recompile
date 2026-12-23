@@ -114,6 +114,14 @@ int main(void)
         assert(!sands_warm_unpack(&back, &packed));
         packed.has_ps = 2;
         assert(!sands_warm_unpack(&back, &packed));
+        /* Without a vertex program: only the shaders for vertices the runtime has transformed. */
+        fast.vertex_stride = fast.small_vsh = 0;
+        for (fast.shader = 5; fast.shader <= 8; fast.shader++) {
+            assert(sands_warm_pack(&packed, &fast) && !packed.count);
+            if (fast.shader == 5 || fast.shader == 7) { assert(!sands_warm_unpack(&back, &packed)); continue; }
+            assert(sands_warm_unpack(&back, &packed) && !memcmp(&fast, &back, sizeof back));
+            packed.has_ps |= SANDS_FAST_MODES << 8; assert(!sands_warm_unpack(&back, &packed));
+        }
         /* A bloom composite: its general program, its plain one, nothing else. */
         fast = original; fast.specialized_ps = NULL; fast.shader = 4; fast.composite = 2; fast.sands_fast = SANDS_COMPOSITE_PLAIN;
         assert(sands_warm_pack(&packed, &fast) && sands_warm_unpack(&back, &packed));

@@ -70,9 +70,9 @@ static int sands_warm_unpack(NgPipelineKey *key, const SandsWarmKey *in)
     key->format = in->format;
     if (in->has_ps > 1) {
         key->sands_fast = in->has_ps >> 8;
-        if ((in->has_ps & 255) || (!in->count && key->shader)) return 0;
+        if ((in->has_ps & 255) || (!in->count && key->shader && key->shader != 6 && key->shader != 8)) return 0;
         if (key->composite ? (key->shader && key->shader != 4) || key->sands_fast != SANDS_COMPOSITE_PLAIN :
-            (key->shader != 5 && key->shader != 7) || !sands_fast_valid(key->sands_fast)) return 0;
+            key->shader < 5 || !sands_fast_valid(key->sands_fast)) return 0;
     }
     if (in->count > NV2A_VSH_SLOTS ||
         (key->format != SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM && key->format != SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM) ||
