@@ -1,0 +1,50 @@
+# Whose each file is and under which licence, for people and for `reuse lint`.
+# PROVENANCE.md says the same in words.
+version = 1
+
+[[annotations]]
+path = "**"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Maksim Nartov"
+SPDX-License-Identifier = "MIT"
+
+# Edits that quote rePOP or xboxrecomp, or grew from a file of theirs.
+[[annotations]]
+path = [
+  "sands-of-time/src/*.py",
+  "sands-of-time/src/*.inc",
+  "sands-of-time/src/encoder.h",
+  "sands-of-time/src/regs.h",
+  "sands-of-time/src/shader_compiler.cpp",
+  "sands-of-time/src/test_followup.c",
+  "sands-of-time/src/test_guest_addr.c",
+  "sands-of-time/src/test_hwvideo.c",
+  "sands-of-time/src/test_late_pass.c",
+  "sands-of-time/src/test_passes.c",
+  "sands-of-time/src/test_vfetch_neon.c",
+  "sands-of-time/toolchain/arm64.cmake",
+]
+precedence = "override"
+SPDX-FileCopyrightText = ["2026 Maksim Nartov", "2026 reSOT contributors", "2026 sp00nz"]
+SPDX-License-Identifier = "MIT"
+
+# The sound chip: edits of files that xboxrecomp took from xemu.
+[[annotations]]
+path = ["sands-of-time/src/apu*", "sands-of-time/src/test_apu.*"]
+precedence = "override"
+SPDX-FileCopyrightText = ["2026 Maksim Nartov", "2012 espes", "2018-2019 Jannik Vogel", "2019-2025 Matt Borgerson"]
+SPDX-License-Identifier = "LGPL-2.1-or-later"
+
+# Changes to SDL, and to what rePOP adds to SDL.
+[[annotations]]
+path = ["sands-of-time/toolchain/sdl-*", "sands-of-time/toolchain/gpu-trace.*", "sands-of-time/src/test_pipeline_cache.c"]
+precedence = "override"
+SPDX-FileCopyrightText = ["1997-2026 Sam Lantinga", "2026 reSOT contributors", "2026 Maksim Nartov"]
+SPDX-License-Identifier = "Zlib AND MIT"
+
+# Twenty-seven letters of DejaVu Sans as numbers.
+[[annotations]]
+path = "sands-of-time/src/prepare_font.h"
+precedence = "override"
+SPDX-FileCopyrightText = ["2003 Bitstream, Inc.", "2026 Maksim Nartov"]
+SPDX-License-Identifier = "LicenseRef-DejaVu"

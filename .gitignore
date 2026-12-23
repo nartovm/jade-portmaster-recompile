@@ -1,0 +1,4 @@
+# What a build makes: the game in it is not ours to share.
+local/
+dist/
+__pycache__/
