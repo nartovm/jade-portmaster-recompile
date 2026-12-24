@@ -8,6 +8,7 @@ mkdir -p local
 python3 -B src/test_localize.py
 python3 -B src/test_localize_fp.py
 python3 -B src/test_splitflags.py
+python3 -B src/test_extended.py
 python3 -B src/test_shared_counts.py
 python3 -B src/test_warm_seed.py
 python3 -B src/test_vsh_table.py

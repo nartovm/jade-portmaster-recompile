@@ -24,6 +24,7 @@ import level
 import hotpaths
 import icalls
 import shared_counts
+import extended
 import splitflags
 import textrack
 import uitext
@@ -4391,10 +4392,10 @@ def stage_lift(changed):
     types = (gen / 'recomp_types.h').read_text()
     if LOCALIZE == '1':
         localize.check_guest_helpers(types)
-    changed['recomp_types.h'] = icalls.types(localize.lift_types(types))
+    changed['recomp_types.h'] = icalls.types(extended.types(localize.lift_types(types)))
     changed['recomp_dispatch.c'] = icalls.dispatch((gen / 'recomp_dispatch.c').read_text())
     files = {p.relative_to(gen) for p in gen.rglob('*') if p.is_file()}
-    repaired, counted = [], []
+    repaired, counted, extended_operands = [], [], 0
     for rel in sorted(files):
         src, dest = gen / rel, stage / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -4403,6 +4404,10 @@ def stage_lift(changed):
             if jumps:
                 changed[str(rel)] = result
                 repaired += jumps
+            result, n = extended.repair(changed.get(str(rel)) or src.read_text())
+            if n:
+                changed[str(rel)] = result
+                extended_operands += n
             result, names = shared_counts.repair(changed.get(str(rel)) or src.read_text())
             if names:
                 changed[str(rel)] = result
@@ -4428,6 +4433,7 @@ def stage_lift(changed):
                 src.touch()
             os.link(src, dest)
     splitflags.check_retail(repaired)
+    extended.check_retail(extended_operands)
     shared_counts.check_retail(counted)
     for name, source in (('sands_regs.h', 'regs.h'), ('sands_apu_mmio.h', 'apu_mmio.h'), ('actors.h', 'actors.h')):
         data = Path(__file__).with_name(source).read_bytes()
