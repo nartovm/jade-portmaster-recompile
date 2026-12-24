@@ -6,11 +6,10 @@ other languages of the disc.
 
 | On the console | Frames a second |
 |---|---|
-| Title screen | 53 |
-| Main menu | 44 on a hot console, 52 on a cool one |
-| First levels, walking, the camera turning | 38 to 45 |
-| Two big fights | 41 and 43 |
-| The heaviest views in the game (Reservoir, Aviary) | 35 and 27 |
+| Title screen, main menu | 59 |
+| Seven rooms from all over the game | 49 to 56 |
+| The heaviest view in the game (Aviary) | 41 |
+| After an hour of play, the console at 80 °C and more | about a third lower |
 
 The Xbox game counts time in steps of 1/30 s. Here every step is as long as the
 frame really took, so the game runs at the right speed at any frame rate. The

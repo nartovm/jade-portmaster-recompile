@@ -84,7 +84,10 @@ static inline void sands_hid_depth(SandsHidden *h, uint32_t frame, const float *
 {
     const SandsHidCamera *c = &h->camera[frame % SANDS_HID_FRAMES];
     if (h->camera_frame[frame % SANDS_HID_FRAMES] != frame) return;
-    for (int i = 0; i < SANDS_HID_CELLS; i++) h->depth[i] = sands_hid_distance(c, raw[i]);
+    float *to = h->depth;
+    const SandsHidCamera same = *c;                               /* sands_hid_distance, four cells at once */
+#pragma clang loop vectorize(assume_safety) vectorize_width(4)
+    for (int i = 0; i < SANDS_HID_CELLS; i++) to[i] = sands_hid_distance(&same, raw[i]);
     h->depth_frame = frame;
 }
 
@@ -222,13 +225,20 @@ static inline int sands_hid_cells(const SandsHidCamera *c, const float *box, int
 typedef uint8_t SandsHidLost[SANDS_HID_H + 2][SANDS_HID_W + 2];               /* with a rim */
 static inline void sands_hid_lose(const SandsHidden *h, SandsHidLost lost, int x0, int y0, int x1, int y1, float near, float far)
 {
+    uint8_t hit[SANDS_HID_W + 4];                                 /* a row of the box, two cells of rim on each side */
+    const int n = x1 - x0 + 1;
     near = near * 0.99f - 0.05f; far = far * 1.01f + 0.05f;
-    for (int y = y0; y <= y1; y++)
-        for (int x = x0; x <= x1; x++) {
-            const float at = h->depth[y * SANDS_HID_W + x];
-            if (at >= near && at <= far)
-                for (int j = y; j <= y + 2; j++) lost[j][x] = lost[j][x + 1] = lost[j][x + 2] = 1;
-        }
+    if (n <= 0) return;
+    hit[0] = hit[1] = hit[n + 2] = hit[n + 3] = 0;
+    for (int y = y0; y <= y1; y++) {
+        const float *at = &h->depth[y * SANDS_HID_W + x0];
+        uint8_t *a = &lost[y][x0], *b = &lost[y + 1][x0], *c = &lost[y + 2][x0], any = 0;
+#pragma clang loop vectorize(enable) vectorize_width(8) interleave(disable)
+        for (int x = 0; x < n; x++) { const uint8_t in = (uint8_t)((at[x] >= near) & (at[x] <= far)); hit[x + 2] = in; any |= in; }
+        if (!any) continue;
+#pragma clang loop vectorize(enable) vectorize_width(16) interleave(disable)
+        for (int x = 0; x < n + 2; x++) { const uint8_t in = hit[x] | hit[x + 1] | hit[x + 2]; a[x] |= in; b[x] |= in; c[x] |= in; }
+    }
 }
 
 /* The last depth map as this view's camera sees it. Every cell goes to the
@@ -275,11 +285,16 @@ static inline void sands_hid_move(SandsHidden *h)
     h->usable = 1;
     h->still = !memcmp(c, s, sizeof *c);
     if (h->still) {
-        for (int y = 0; y < SANDS_HID_H; y++)
+        for (int y = 0; y < SANDS_HID_H; y++) {
+            const uint8_t *gone = &lost[y + 1][1];
+            const float *from = &h->depth[y * SANDS_HID_W];
+            float *to = &h->now[y * SANDS_HID_W];
+#pragma clang loop vectorize(assume_safety) vectorize_width(8)
             for (int x = 0; x < SANDS_HID_W; x++) {
-                const int i = y * SANDS_HID_W + x;
-                h->now[i] = lost[y + 1][x + 1] ? -1 : fminf(h->depth[i], 1e6f);
+                const float d = from[x] < 1e6f ? from[x] : 1e6f;
+                to[x] = gone[x] ? -1.0f : d;
             }
+        }
         return;
     }
     for (int i = 0; i < SANDS_HID_CELLS; i++) h->now[i] = -1;

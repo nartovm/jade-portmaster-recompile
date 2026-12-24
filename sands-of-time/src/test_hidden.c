@@ -96,10 +96,41 @@ static void add(float x0, float y0, float z0, float x1, float y1, float z1)
     world[nworld++] = (Box){{x0, y0, z0, x1, y1, z1}};
 }
 
+/* sands_hid_lose cell by cell. */
+static void lose_plain(SandsHidLost lost, int x0, int y0, int x1, int y1, float near, float far)
+{
+    near = near * 0.99f - 0.05f; far = far * 1.01f + 0.05f;
+    for (int y = y0; y <= y1; y++)
+        for (int x = x0; x <= x1; x++) {
+            const float at = h.depth[y * SANDS_HID_W + x];
+            if (at >= near && at <= far)
+                for (int j = y; j <= y + 2; j++) lost[j][x] = lost[j][x + 1] = lost[j][x + 2] = 1;
+        }
+}
+static int rows(void)
+{
+    SandsHidLost one = {{0}}, other = {{0}};
+    srand(7);
+    for (int i = 0; i < 40000; i++) {
+        const int x0 = rand() % (SANDS_HID_W + 1), y0 = rand() % (SANDS_HID_H + 1);
+        const int x1 = i & 1 ? SANDS_HID_W - 1 : rand() % (SANDS_HID_W + 1) - 1, y1 = i & 2 ? SANDS_HID_H - 1 : rand() % (SANDS_HID_H + 1) - 1;
+        const float near = rand() % 100, far = i % 9 ? near + rand() % 30 : INFINITY;
+        if (i % 50 == 0) {
+            memset(one, 0, sizeof one); memset(other, 0, sizeof other);
+            for (int k = 0; k < SANDS_HID_CELLS; k++) h.depth[k] = rand() % 11 ? rand() % 1200 * 0.1f : INFINITY;
+        }
+        sands_hid_lose(&h, one, x0, y0, x1, y1, near, far);
+        lose_plain(other, x0, y0, x1, y1, near, far);
+        if (memcmp(one, other, sizeof one)) { printf("rows: case %d differs\n", i); return 1; }
+    }
+    printf("rows: 40000 boxes as cell by cell\n");
+    return 0;
+}
+
 int main(void)
 {
     SandsHidCamera c;
-    int before, bad = 0;
+    int before, bad = rows();
     memset(&h, 0, sizeof h);
     add(-50, -50, -1, 100, 50, 0);             /* 0: the floor */
     add(20, -30, 0, 21, 2, 8);                 /* 1: a wall with a gap to its left */
