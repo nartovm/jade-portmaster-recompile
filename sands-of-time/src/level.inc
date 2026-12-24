@@ -12,7 +12,7 @@ static int sands_level_first(const NgDraw *d)
 {
     const Texture *t = &s_gpu.texs[0];
     if (!d->key.blend || d->key.src != 0x302 || d->key.dst != 0 || d->key.op != 0x8006 ||
-        (d->key.mask & 7) != 7 || !sands_level_simple(&d->key) || !sands_level_copies(&d->pc)) return 0;
+        (d->key.mask & 7) != 7 || !sands_level_simple(&d->key) || !sands_level_copies(d->pc)) return 0;
     for (unsigned i = 0; i < HW_MAX_SURFACES; i++) {
         const NgSurface *s = &s_ng.surfaces[i];
         if (s->color && s->color == d->textures[0].texture)
@@ -34,6 +34,7 @@ static void sands_level_queued(void)
     if (!sands_level_on()) { v->sands_level = 0; return; }
     if (v->sands_level == SANDS_LEVEL_HALF && v->key.blend) {
         v->sands_level = sands_level_first(v) ? SANDS_LEVEL_FIRST : 0;
+        if (v->sands_level) v->pc = sands_pc_own(v->pc);
         return;
     }
     if (v->sands_level != SANDS_LEVEL_DOWN || n < 3) return;
@@ -42,14 +43,14 @@ static void sands_level_queued(void)
         d->key.blend || h->key.blend || v->key.blend || (d->key.mask & 7) != 7 || h->key.mask != d->key.mask || v->key.mask != d->key.mask ||
         !sands_level_simple(&d->key) || (h->key.shader != 4 && h->key.shader) || (v->key.shader != 4 && v->key.shader) ||
         h->color == d->color || v->color != d->color || memcmp(&v->vp, &d->vp, sizeof d->vp) ||
-        !sands_level_copies(&d->pc) || !sands_level_blurs(&h->pc, &k, &e) || !sands_level_blurs(&v->pc, &k2, &e2) ||
-        k != k2 || e != e2 || h->pc.border_info[0][2] != v->pc.border_info[0][2] ||
-        h->pc.border_info[0][3] != v->pc.border_info[0][3]) return;
+        !sands_level_copies(d->pc) || !sands_level_blurs(h->pc, &k, &e) || !sands_level_blurs(v->pc, &k2, &e2) ||
+        k != k2 || e != e2 || h->pc->border_info[0][2] != v->pc->border_info[0][2] ||
+        h->pc->border_info[0][3] != v->pc->border_info[0][3]) return;
     for (unsigned i = 0; i < 3; i++)
         if (h->textures[i].texture != d->color || v->textures[i].texture != h->color) return;
     /* The title's levels are black beyond their edges, which the sampler
      * knows. Another way to address them would need its own edge texels. */
-    if (v->pc.border_info[0][2] != 0 && v->pc.border_info[0][3] != 0 && sands_border_on())
+    if (v->pc->border_info[0][2] != 0 && v->pc->border_info[0][3] != 0 && sands_border_on())
         kind = sands_border_kind(s_gpu.texs[0].border_color, 0);
     if (kind != 1) {
         if (!s_level_refused++)
@@ -59,8 +60,9 @@ static void sands_level_queued(void)
     }
     v->textures[7].sampler = ng_sampler_border(&s_gpu.texs[0], kind);   /* a stage the blur leaves alone */
     /* ps_level's constants, in a place the copy's own program does not read. */
-    d->pc.fac0[1][0] = k; d->pc.fac0[1][1] = e;
-    d->pc.fac0[1][2] = 2.0f * (float)s_gpu.clip_h * d->pc.tscale[0][1];
+    d->pc = sands_pc_own(d->pc);
+    d->pc->fac0[1][0] = k; d->pc->fac0[1][1] = e;
+    d->pc->fac0[1][2] = 2.0f * (float)s_gpu.clip_h * d->pc->tscale[0][1];
     d->sands_level = SANDS_LEVEL_BLURRED;
 }
 
@@ -80,7 +82,6 @@ static void sands_level_apply(NgBatch *B, uint32_t i)
     key.blend = 0; key.src = 1; key.dst = 0;
     if (!s_ng.level_ps || !s_ng.bright_ps || !ng_pipeline(&key, 1)) return;
     d->key = key;
-    memset((uint8_t *)&d->pc + SANDS_PS_SIMPLE, 0, sizeof d->pc - SANDS_PS_SIMPLE);
     if (!blur) { s_level_first++; return; }
     d->textures[0].sampler = d[2].textures[7].sampler;
     for (unsigned j = 1; j < 3; j++) {

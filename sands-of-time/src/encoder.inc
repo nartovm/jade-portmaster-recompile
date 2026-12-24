@@ -26,6 +26,7 @@ static struct {
         uint8_t *vertices, *indices, *res_upload;
         float (*cpool)[NV2A_VSH_CONSTANTS][4];
         uint32_t (*ppool)[NV2A_VSH_SLOTS][4];
+        HwPsConst *pcpool;
         uint32_t res_upload_cap;
         SandsUpload *uploads;   /* texture uploads for this set's batch */
         uint32_t nuploads, upload_cap;
@@ -392,6 +393,52 @@ static void sands_batch_leftover_clears(NgBatch *b)
     }
 }
 
+/* The processor writes a buffer of vertices or indices itself: SDL's
+ * RESOT_MapVulkanBuffer (sdl-map-buffer.patch). The two share their memory on
+ * this console, so the way over a transfer buffer copied every vertex of a
+ * frame once more, on the GPU: 1 to 2 ms a frame. `fresh`: the writes start
+ * at the buffer's beginning again, which a frame in flight may still read.
+ * NULL: not with this SDL or GPU; the caller uploads. SANDS_MAP_BUFFERS=0. */
+static uint8_t *sands_map_buffer(SDL_GPUBuffer *buffer, int fresh)
+{
+    static void *(SDLCALL *map)(SDL_GPUDevice *, SDL_GPUBuffer *, bool);
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("SANDS_MAP_BUFFERS");
+        map = (void *(SDLCALL *)(SDL_GPUDevice *, SDL_GPUBuffer *, bool))dlsym(RTLD_DEFAULT, "RESOT_MapVulkanBuffer");
+        on = !(e && *e == '0') && map && s_ng.active != 12 && !strcmp(SDL_GetGPUDeviceDriver(s_ng.device), "vulkan") &&
+             map(s_ng.device, buffer, false);
+        fprintf(stderr, "[SANDS] vertices %s\n", on ? "written where the GPU reads them" : "uploaded");
+    }
+    return on ? map(s_ng.device, buffer, fresh != 0) : NULL;
+}
+
+/* The batch's own vertices and indices into the ring, at the places it has. */
+static int sands_ring_write(const NgBatch *b)
+{
+    uint8_t *vertices = b->queued_bytes ? sands_map_buffer(s_ng.vertices, !b->vertex_offset) : NULL;
+    uint8_t *indices = b->queued_index_bytes ? sands_map_buffer(s_ng.indices, !b->index_offset) : NULL;
+    if ((b->queued_bytes && !vertices) || (b->queued_index_bytes && !indices)) return 0;
+    if (vertices) memcpy(vertices + b->vertex_offset, b->queued_vertices, b->queued_bytes);
+    if (indices) memcpy(indices + b->index_offset, b->queued_indices, b->queued_index_bytes);
+    return 1;
+}
+
+/* The same for the staged meshes that stay. */
+static int sands_resident_write(const NgBatch *b)
+{
+    for (uint32_t i = 0; i < b->res_upload_count; i++) {
+        const NgResidentUpload *u = &b->res_uploads[i];
+        uint8_t *vertices = sands_map_buffer(s_ng.res_vertices, !u->vertex_offset), *indices;
+        if (!vertices) return 0;
+        indices = sands_map_buffer(s_ng.res_indices, !u->index_offset);
+        if (!indices) return 0;
+        memcpy(vertices + u->vertex_offset, b->res_upload + u->staged, u->vertex_bytes);
+        memcpy(indices + u->index_offset, b->res_upload + u->staged + u->vertex_bytes, u->index_bytes);
+    }
+    return 1;
+}
+
 /* ng_resident_flush over the batch's staged uploads. */
 static void ng_resident_flush_batch(NgBatch *b)
 {
@@ -399,7 +446,7 @@ static void ng_resident_flush_batch(NgBatch *b)
     SDL_GPUTransferBuffer *transfer;
     int is_temp = 0;
     uint8_t *mapped;
-    if (!b->res_upload_count) return;
+    if (!b->res_upload_count || sands_resident_write(b)) return;
     if (sands_xfer_classes_enabled()) {
         transfer = sands_xfer_acquire(b->res_upload_bytes, "resident transfer bucket", &is_temp);
     } else {
@@ -444,6 +491,7 @@ static NgBatch *sands_handoff(void)
     s_enc.set[k].indices = s_ng.queued_indices;
     s_enc.set[k].cpool = s_ng.cpool;
     s_enc.set[k].ppool = s_ng.ppool;
+    s_enc.set[k].pcpool = s_ng.pcpool;
     s_enc.set[k].res_upload = s_ng.res_upload;
     s_enc.set[k].res_upload_cap = s_ng.res_upload_cap;
     b->queued = s_ng.queued;
@@ -482,7 +530,7 @@ static NgBatch *sands_handoff(void)
     s_ng.vertex_offset = b->vertex_offset + b->queued_bytes;
     s_ng.index_offset = b->index_offset + b->queued_index_bytes;
     s_ng.queued_count = s_ng.queued_bytes = s_ng.queued_index_bytes = 0;
-    s_ng.ccount = s_ng.pcount = 0;
+    s_ng.ccount = s_ng.pcount = s_ng.pccount = 0;
     s_ng.vis_event_count = 0;
     s_ng.res_upload_count = s_ng.res_upload_bytes = 0;
 
@@ -495,8 +543,9 @@ static NgBatch *sands_handoff(void)
         s_enc.set[k].queued = (NgDraw *)calloc(NG_DRAW_QUEUE, sizeof(NgDraw));
         s_enc.set[k].cpool = calloc(NG_DRAW_QUEUE, sizeof *s_ng.cpool);
         s_enc.set[k].ppool = calloc(NG_DRAW_QUEUE, sizeof *s_ng.ppool);
+        s_enc.set[k].pcpool = calloc(NG_PC_POOL, sizeof *s_ng.pcpool);
         if (!s_enc.set[k].vertices || !s_enc.set[k].indices || !s_enc.set[k].queued ||
-            !s_enc.set[k].cpool || !s_enc.set[k].ppool)
+            !s_enc.set[k].cpool || !s_enc.set[k].ppool || !s_enc.set[k].pcpool)
             ng_fail("second draw queue allocation");
     }
     s_ng.queued = s_enc.set[k].queued;
@@ -504,6 +553,7 @@ static NgBatch *sands_handoff(void)
     s_ng.queued_indices = s_enc.set[k].indices;
     s_ng.cpool = s_enc.set[k].cpool;
     s_ng.ppool = s_enc.set[k].ppool;
+    s_ng.pcpool = s_enc.set[k].pcpool;
     s_ng.res_upload = s_enc.set[k].res_upload;
     s_ng.res_upload_cap = s_enc.set[k].res_upload_cap;
     return b;
@@ -722,7 +772,7 @@ static void sands_encoder_forget(void)
         s_enc.set[k].uploads = NULL; s_enc.set[k].nuploads = s_enc.set[k].upload_cap = 0;
         if (k == s_enc.cur) continue;
         free(s_enc.set[k].queued); free(s_enc.set[k].vertices); free(s_enc.set[k].indices);
-        free(s_enc.set[k].cpool); free(s_enc.set[k].ppool); free(s_enc.set[k].res_upload);
+        free(s_enc.set[k].cpool); free(s_enc.set[k].ppool); free(s_enc.set[k].pcpool); free(s_enc.set[k].res_upload);
     }
     memset(s_enc.set, 0, sizeof s_enc.set);
     s_enc.cur = 0;

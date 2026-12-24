@@ -4,6 +4,7 @@
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 typedef struct SDL_GPUTexture SDL_GPUTexture;
@@ -14,7 +15,7 @@ typedef struct {
     struct { unsigned composite; } key;
     unsigned sands_full_overwrite, sands_full_zs;
 } NgDraw;
-typedef struct { uint32_t draw; } NgVisEvent;
+typedef struct { uint32_t draw, method, value; } NgVisEvent;
 #define NG_DRAW_QUEUE 1024
 static struct {
     NgDraw queued[NG_DRAW_QUEUE];
@@ -204,15 +205,15 @@ static void test_seeded(void)
     q[1].color = img(2);
     q[2].color = img(1); q[2].depth = img(6);
     q[3].color = img(3); q[3].textures[0].texture = img(1);
-    sands_pass_lifetime_seeded(q, 4, order, plan, 1, seed, 1);
+    sands_pass_lifetime_seeded(q, 4, order, plan, 1, NULL, seed, 1);
     assert(!(plan[0] & SANDS_DROP_ZS) && (plan[2] & SANDS_DROP_ZS));
     for (unsigned i = 0; i < 4; ++i) assert(!(plan[i] & (SANDS_SKIP_DRAW | SANDS_DROP_COLOR)));
     /* Without the seed nothing is dropped. */
-    sands_pass_lifetime(q, 4, order, plan, 1);
+    sands_pass_lifetime(q, 4, order, plan, 1, NULL);
     for (unsigned i = 0; i < 4; ++i) assert(!plan[i]);
     /* A composite on the depth target keeps every store. */
     q[2].key.composite = 4;
-    sands_pass_lifetime_seeded(q, 4, order, plan, 1, seed, 1);
+    sands_pass_lifetime_seeded(q, 4, order, plan, 1, NULL, seed, 1);
     assert(!(plan[2] & SANDS_DROP_ZS));
 }
 
@@ -224,21 +225,24 @@ static void test_lifetime(void)
     for (unsigned i = 0; i < 64; ++i) order[i] = i;
     q[0].color = q[2].color = img(1); q[1].color = img(2);
     q[2].sands_full_overwrite = 1;
-    sands_pass_lifetime(q, 3, order, plan, 1);
+    sands_pass_lifetime(q, 3, order, plan, 1, NULL);
     assert(plan[0] == SANDS_SKIP_DRAW && !plan[1] && !plan[2]);
+    const uint8_t counted[4] = {1, 0, 0, 0};
+    sands_pass_lifetime(q, 3, order, plan, 1, counted);
+    assert(plan[0] == SANDS_DROP_COLOR); /* drawn, as its pixels are counted */
     q[1].textures[7].texture = img(1);
-    sands_pass_lifetime(q, 3, order, plan, 1);
+    sands_pass_lifetime(q, 3, order, plan, 1, NULL);
     assert(!plan[0]); /* a live ping-pong source */
     q[1].textures[7].texture = NULL;
     q[0].depth = q[2].depth = img(6);
     q[2].sands_full_zs = 1;
-    sands_pass_lifetime(q, 3, order, plan, 1);
+    sands_pass_lifetime(q, 3, order, plan, 1, NULL);
     assert(plan[0] == (SANDS_DROP_COLOR | SANDS_DROP_ZS));
     q[2].sands_full_zs = 0;
-    sands_pass_lifetime(q, 3, order, plan, 1);
+    sands_pass_lifetime(q, 3, order, plan, 1, NULL);
     assert(plan[0] == SANDS_DROP_COLOR);
     q[2].sands_full_overwrite = 0;
-    sands_pass_lifetime(q, 3, order, plan, 1);
+    sands_pass_lifetime(q, 3, order, plan, 1, NULL);
     assert(!plan[0]); /* partial overwrite and unknown next batch */
     for (unsigned j = 0; j < 4; ++j) {
         assert(!sands_no_discard(4, 0, 0, 5u << (5*j)));
@@ -261,11 +265,53 @@ static void test_lifetime(void)
             if (!rnd(10)) q[i].key.composite = 2;
         }
         sands_flush_order(q, n, NULL, 0, order);
-        sands_pass_lifetime(q, n, order, plan, rnd(2));
+        sands_pass_lifetime(q, n, order, plan, rnd(2), NULL);
         simulate(q, n, order, baseline, a);
         simulate(q, n, order, plan, b);
         assert(!memcmp(a,b,sizeof a));
     }
+}
+
+/* sands_flush_sink: dependent draws keep their order, each draw is counted or
+ * not as before, and each report still follows the same counted draws. */
+static void counted(const uint16_t *order, uint32_t n, const NgVisEvent *ev, uint32_t nev, int on, uint8_t *each, uint32_t *sums)
+{
+    uint32_t e = 0, sum = 0;
+    for (uint32_t at = 0; at <= n; at++) {
+        for (; e < nev && ev[e].draw == at; e++) {
+            if (ev[e].method == 0x17CC) on = ev[e].value != 0;
+            sums[e] = sum;
+        }
+        if (at == n) break;
+        each[order[at]] = (uint8_t)on;
+        if (on) sum += 1 + order[at] * 7919u;
+    }
+    assert(e == nev);
+}
+static uint32_t test_sink(int round)
+{
+    static uint16_t before[NG_DRAW_QUEUE], after[NG_DRAW_QUEUE];
+    static uint32_t pos[NG_DRAW_QUEUE];
+    static uint8_t was[NG_DRAW_QUEUE], is[NG_DRAW_QUEUE];
+    static NgVisEvent ev[64];
+    uint32_t sums[2][64] = {{0}}, n = s_ng.queued_count, nev = s_ng.vis_event_count, sunk;
+    const int on = round % 5 == 0;
+    for (uint32_t e = 0; e < nev; e++) { s_ng.vis_events[e].method = rnd(2) ? 0x17CC : 0x17D0; s_ng.vis_events[e].value = rnd(4) == 0; }
+    memcpy(ev, s_ng.vis_events, sizeof ev);
+    sands_flush_order(s_ng.queued, n, ev, nev, before);
+    memcpy(after, before, n * 2);
+    uint8_t *count = sands_flush_counted(ev, nev, n, on);
+    sunk = sands_flush_sink(briefs(s_ng.queued, n), s_ng.queued, n, ev, nev, after, count);
+    counted(before, n, s_ng.vis_events, nev, on, was, sums[0]);
+    counted(after, n, ev, nev, on, is, sums[1]);
+    assert(!memcmp(was, is, n) && !memcmp(sums[0], sums[1], sizeof sums[0]));
+    for (uint32_t i = 0; count && i < n; i++) assert(count[i] == is[after[i]]);
+    for (uint32_t i = 0; i < n; i++) pos[after[i]] = i;
+    for (uint32_t a = 0; a < n; a++)
+        for (uint32_t b = a + 1; b < n; b++)
+            if (depends(&s_ng.queued[a], &s_ng.queued[b])) assert(pos[a] < pos[b]);
+    assert(runs(after, n) + sunk <= runs(before, n));
+    return sunk;
 }
 
 int main(void)
@@ -383,7 +429,51 @@ int main(void)
                       (e == 0 || s_ng.vis_events[e].draw != s_ng.vis_events[e - 1].draw);
         assert(runs(order, n) <= runs(guest, n) + bounds);
     }
+    // The sword's shadow between two reports: main | shadow | main | bloom.
+    memset(&s_ng, 0, sizeof s_ng);
+    q[0].color = q[1].color = q[4].color = q[5].color = img(1);
+    q[0].depth = q[1].depth = q[4].depth = q[5].depth = img(2); q[1].textures[0].texture = img(3);
+    q[2].color = q[3].color = img(3); q[6].color = img(4); q[6].textures[0].texture = img(1);
+    s_ng.queued_count = 7; s_ng.vis_event_count = 3;
+    for (int k = 0; k < 3; k++) s_ng.vis_events[k] = (NgVisEvent){k == 0 ? 2 : k == 1 ? 4 : 5, 0x17D0, 0};
+    sands_flush_order(q, 7, s_ng.vis_events, 3, order);
+    assert(runs(order, 7) == 4);
+    assert(sands_flush_sink(briefs(q, 7), q, 7, s_ng.vis_events, 3, order, sands_flush_counted(s_ng.vis_events, 3, 7, 0)) == 1);
+    assert(runs(order, 7) == 3 && order[2] == 4 && order[3] == 5 && order[4] == 2 && order[5] == 3 && order[6] == 6);
+    assert(s_ng.vis_events[0].draw == 2 && s_ng.vis_events[1].draw == 2 && s_ng.vis_events[2].draw == 3);
+    // The same with the halos counted one by one, as map 1401 has it.
+    for (int k = 0; k < 7; k++) order[k] = (uint16_t)k;
+    const NgVisEvent halo[6] = {{4, 0x17C8, 1}, {4, 0x17CC, 1}, {5, 0x17CC, 0}, {5, 0x17D0, 0}, {6, 0x17C8, 1}, {6, 0x17D0, 0}};
+    memcpy(s_ng.vis_events, halo, sizeof halo);
+    uint8_t *count = sands_flush_counted(s_ng.vis_events, 6, 7, 0);
+    assert(count[4] == 1 && !count[3] && !count[5]);
+    assert(sands_flush_sink(briefs(q, 7), q, 7, s_ng.vis_events, 6, order, count) == 1 && runs(order, 7) == 3);
+    assert(count[2] == 1 && !count[3] && !count[4] && s_ng.vis_events[1].draw == 2 && s_ng.vis_events[3].draw == 3 && s_ng.vis_events[4].draw == 4);
+    // The last halo's count ends behind the picture's last draw.
+    for (int k = 0; k < 7; k++) order[k] = (uint16_t)k;
+    const NgVisEvent last[4] = {{4, 0x17CC, 1}, {5, 0x17D0, 0}, {6, 0x17CC, 0}, {6, 0x17D0, 0}};
+    memcpy(s_ng.vis_events, last, sizeof last);
+    count = sands_flush_counted(s_ng.vis_events, 4, 7, 0);
+    assert(sands_flush_sink(briefs(q, 7), q, 7, s_ng.vis_events, 4, order, count) == 1 && runs(order, 7) == 3);
+    assert(count[2] == 1 && count[3] == 1 && !count[4] && s_ng.vis_events[2].draw == 4 && s_ng.vis_events[3].draw == 4);
+    uint32_t sunk = 0;
+    for (int round = 0; round < 60000; round++) {
+        memset(&s_ng, 0, sizeof s_ng);
+        uint32_t n = 3 + rnd(24), i = 0;
+        while (i < n) {                                         // runs, as in a frame
+            const int color = 1 + (int)rnd(4), depth = color <= 2 && rnd(4) ? 20 + color : 0, reads = rnd(3) ? 0 : 1 + (int)rnd(5);
+            for (uint32_t k = 1 + rnd(4); k && i < n; k--, i++) {
+                s_ng.queued[i].color = img(color); s_ng.queued[i].depth = img(depth);
+                if (reads != color) s_ng.queued[i].textures[rnd(8)].texture = img(reads);
+                if (!rnd(40)) s_ng.queued[i].key.composite = 2;
+            }
+        }
+        s_ng.queued_count = n; s_ng.vis_event_count = 1 + rnd(5);
+        for (uint32_t e = 0, at = 0; e < s_ng.vis_event_count; e++) { at += rnd(n / 2 + 1); s_ng.vis_events[e].draw = at > n ? n : at; }
+        sunk += test_sink(round);
+    }
+    assert(sunk > 1000);
     sands_pass_stats(0);
-    printf("passes: ordering and 20000 attachment lifetime comparisons OK\n");
+    printf("passes: %u runs moved behind a report; ordering and 20000 attachment lifetime comparisons OK\n", sunk);
     return 0;
 }

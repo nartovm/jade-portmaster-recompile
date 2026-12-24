@@ -35,10 +35,11 @@
  *
  * Encoder state: the encoder thread owns it while it has a batch, whoever
  * joined the encoder otherwise. */
-enum { SANDS_LATE_DRAWS = 48, SANDS_LATE_CONSTANTS = 12, SANDS_LATE_PICTURES = 4 };
+enum { SANDS_LATE_DRAWS = 48, SANDS_LATE_CONSTANTS = 12, SANDS_LATE_PICTURES = 5 };
 
 typedef struct {
     NgDraw d;
+    HwPsConst pc;              /* its constants: the batch's pool is used again */
     SDL_GPUGraphicsPipeline *pipeline, *screen;
     uint32_t first, vertex;    /* index (or vertex) range in its buffer, absolute */
     uint32_t constants;        /* slot in the pass's constants */
@@ -74,7 +75,7 @@ static struct {
     SDL_GPUTexture *scratch;   /* depth for a held pass that comes after other batches */
     uint32_t scratch_w, scratch_h;
     SandsLatePass pass[SANDS_LATE_PICTURES];
-    uint64_t held, shown, redrawn, dropped;
+    uint64_t held, shown, redrawn, dropped, aside;
 } s_late = { .mode = -1 };
 
 /* Why a held pass went back into the picture, once for each reason. */
@@ -150,6 +151,18 @@ static SandsLatePass *sands_late_place(void)
     return NULL;
 }
 
+/* Whether visibility has anything to do with the draws from `at` on: reports
+ * for a lamp's halo come before the menu and the health circle. */
+static int sands_late_counted(const NgBatch *B, uint32_t at)
+{
+    int counting = s_ng_visibility.enabled != 0;
+    for (uint32_t i = 0; i < B->vis_event_count; i++) {
+        if (B->vis_events[i].draw > at) return 1;
+        if (B->vis_events[i].method == 0x17CC) counting = B->vis_events[i].value != 0;
+    }
+    return counting;
+}
+
 /* The order index at which the pass to hold starts, or the queue's length:
  * the last run of draws on the picture and one depth image, when it would
  * open a pass of its own that loads the picture. *may: the pass can be held,
@@ -164,11 +177,12 @@ static uint32_t sands_late_start(const NgBatch *B, const SandsBrief *v, const ui
     uint32_t at = n, i, constants = 0, slot[SANDS_LATE_CONSTANTS];
     int tested = 0, depth;
     *may = 0;
-    if (!front || !n || !sands_late_on() || !s_late.format || !sands_tile_opt_enabled() || B->vis_event_count || s_ng_visibility.enabled) return n;
+    if (!front || !n || !sands_late_on() || !s_late.format || !sands_tile_opt_enabled()) return n;
     last = &v[order[n - 1]];
     if (last->color != front) return n;
     while (at > 0 && !v[order[at - 1]].composite && v[order[at - 1]].color == front && v[order[at - 1]].depth == last->depth) at--;
     if (n - at > SANDS_LATE_DRAWS) return n;
+    if ((B->vis_event_count || s_ng_visibility.enabled) && sands_late_counted(B, at)) return n;
     /* A clear waiting for one of its images must have an earlier taker. */
     for (i = 0; i < B->nclears; i++) {
         const SDL_GPUTexture *t = B->clears[i].texture;
@@ -228,28 +242,30 @@ static int sands_late_bloom(const NgBatch *B, const SandsBrief *v, const uint16_
     return 1;
 }
 
-/* Hold order[at..). The draws are copied: their buffer set goes back to the
- * executor with this batch. */
-static void sands_late_hold(const NgBatch *B, const SandsBrief *v, const uint16_t *order, uint32_t at,
-                            SDL_GPUGraphicsPipeline *const *ready, const uint8_t *plan)
+/* Hold order[at..end) for the picture `front`. The draws are copied: their
+ * buffer set goes back to the executor with this batch. */
+static void sands_late_take(const NgBatch *B, const SandsBrief *v, const uint16_t *order, uint32_t at, uint32_t end,
+                            SDL_GPUTexture *front, SDL_GPUGraphicsPipeline *const *ready, const uint8_t *plan)
 {
     SandsLatePass *p = sands_late_place();
     uint32_t slot[SANDS_LATE_CONSTANTS];
-    p->front = B->late_front;
+    p->front = front;
+    if (front != B->late_front) p->screen_copy = NULL;               /* sands_late_present records it first */
     p->w = B->copy_w; p->h = B->copy_h;
-    p->depth = at < B->queued_count ? v[order[at]].depth : NULL;
+    p->depth = at < end ? v[order[at]].depth : NULL;
     p->number = s_late.held++;
     p->aged = p->tested = p->ring = p->resident = 0;
     p->n = p->nconstants = 0;
     p->reads = 0;
-    for (uint32_t i = at; i < B->queued_count; i++) {
+    for (uint32_t i = at; i < end; i++) {
         const NgDraw *d = &B->queued[order[i]];
         SandsLateDraw *l = &p->draw[p->n];
-        if (plan[i] & SANDS_SKIP_DRAW) continue;
+        if (plan && plan[i] & SANDS_SKIP_DRAW) continue;
         p->n++;
         l->d = *d;
+        l->pc = *d->pc;
         l->pipeline = ready[order[i]];
-        l->screen = sands_late_twin(d, l->pipeline);
+        l->screen = front == B->late_front ? sands_late_twin(d, l->pipeline) : l->pipeline;
         l->constants = 0;
         p->tested |= sands_late_tests(d);
         if (!d->sands_host) p->reads |= v[order[i]].reads;
@@ -274,6 +290,87 @@ static void sands_late_hold(const NgBatch *B, const SandsBrief *v, const uint16_
     }
 }
 
+static void sands_late_hold(const NgBatch *B, const SandsBrief *v, const uint16_t *order, uint32_t at,
+                            SDL_GPUGraphicsPipeline *const *ready, const uint8_t *plan)
+{
+    sands_late_take(B, v, order, at, B->queued_count, B->late_front, ready, plan);
+}
+
+/* A small image that the batch has used and that gets something more, which
+ * nobody reads here: in every level the title draws two parts of the sword into
+ * the Prince's shadow after it has shown it, and clears the image when the next
+ * frame begins. Such a pass (150 us of the encoder, 100 of the GPU, and a hole
+ * in the picture's pass) is held like the last one, by the same rules: the next
+ * frame's clear drops it, and any other use has it drawn first. The runs leave
+ * order[] and counted[]; the events between the other draws move with them. */
+static uint32_t sands_late_aside(NgBatch *B, const SandsBrief *v, uint16_t *order, SDL_GPUGraphicsPipeline *const *ready,
+                                 const uint8_t *reference, uint8_t *counted)
+{
+    static int on = -1;
+    uint32_t n = B->queued_count, b0, b1, k, held = 0;
+    if (on < 0) { const char *e = getenv("SANDS_ASIDE"); on = !e || *e != '0'; }
+    if (!on || !sands_late_on() || !s_late.format || !sands_tile_opt_enabled()) return 0;
+    for (b0 = 1; b0 < n; b0 = b1) {
+        const SandsBrief *d = &v[order[b0]];
+        SDL_GPUTexture *image = d->color;
+        uint32_t slot[SANDS_LATE_CONSTANTS], constants = 0, places = 0;
+        int fits;
+        for (b1 = b0 + 1; b1 < n && v[order[b1]].color == image && v[order[b1]].depth == d->depth; b1++) {}
+        if (v[order[b0 - 1]].color == image && v[order[b0 - 1]].depth == d->depth) continue;     /* the first run goes on */
+        if (d->depth || d->full_overwrite || !image || image == B->late_front || image == B->copy_from || image == B->copy_to ||
+            image == B->present_from || b1 - b0 > SANDS_LATE_DRAWS) continue;
+        for (k = 0; k < b0 && v[order[k]].color != image; k++) {}
+        if (k == b0) continue;                                      /* its first use: a clear may be waiting */
+        for (k = 0; k < SANDS_LATE_PICTURES; k++) {
+            places += !s_late.pass[k].front;
+            if (s_late.pass[k].front == image) places = 0, k = SANDS_LATE_PICTURES;
+        }
+        fits = places > (B->late_front != NULL);
+        for (k = b0; fits && k < b1; k++) {
+            const NgDraw *q = &B->queued[order[k]];
+            uint32_t s = 0;
+            fits = !(counted && counted[k]) && !v[order[k]].composite && sands_late_can_hold(q, ready[order[k]], reference[order[k]], image) &&
+                   !(B->hid_frame && B->hid_draw == order[k]);
+            if (!fits || !q->index_count) continue;
+            while (s < constants && slot[s] != q->cslot) s++;
+            if (s < constants) continue;
+            if (constants == SANDS_LATE_CONSTANTS) fits = 0;
+            else slot[constants++] = q->cslot;
+        }
+        /* Nobody touches the image after it. */
+        for (k = b1; fits && k < n; k++) {
+            const SandsBrief *l = &v[order[k]];
+            fits = l->color != image && l->depth != image;
+            for (int s = 0; fits && s < 8 && l->reads & sands_image_bit(image); s++) fits = B->queued[order[k]].textures[s].texture != image;
+        }
+        /* It shows plain textures only: an image that is drawn into may lack a
+         * held pass of its own when this one is recorded after all. */
+        for (k = 0; fits && k < n + SANDS_LATE_PICTURES + 1; k++) {
+            const SandsBrief *l = k < n ? &v[order[k]] : NULL;
+            const SDL_GPUTexture *drawn[2] = {l ? l->color : k - n < SANDS_LATE_PICTURES ? s_late.pass[k - n].front : B->late_front, l ? l->depth : NULL};
+            if (l && k && l->color == v[order[k - 1]].color && l->depth == v[order[k - 1]].depth) continue;
+            for (uint32_t i = b0; fits && i < b1; i++)
+                for (int s = 0; s < 8; s++) {
+                    const SDL_GPUTexture *shown = B->queued[order[i]].textures[s].texture;
+                    fits &= !shown || (shown != drawn[0] && shown != drawn[1]);
+                }
+        }
+        if (!fits) continue;
+        sands_late_take(B, v, order, b0, b1, image, ready, NULL);
+        s_late.aside++; held++;
+        k = b1 - b0;
+        memmove(order + b0, order + b1, (n - b1) * sizeof *order);
+        if (counted) memmove(counted + b0, counted + b1, n + 1 - b1);
+        for (uint32_t e = 0; e < B->vis_event_count; e++)
+            if (B->vis_events[e].draw >= b1) B->vis_events[e].draw -= k;
+            else if (B->vis_events[e].draw > b0) B->vis_events[e].draw = b0;
+        n -= k; b1 = b0;
+        if (b1 >= n) break;
+    }
+    B->queued_count = n;
+    return held;
+}
+
 /* The held draws, in an open pass. On the screen, draws that change only
  * depth or alpha are left out unless one of the draws tests depth. */
 static void sands_late_draws(const SandsLatePass *p, SDL_GPURenderPass *pass, int screen)
@@ -296,7 +393,7 @@ static void sands_late_draws(const SandsLatePass *p, SDL_GPURenderPass *pass, in
             s_ng.command_samplers += samplers;
         }
         SDL_PushGPUVertexUniformData(s_ng.cmd, 0, &d->vc, 64);
-        SDL_PushGPUFragmentUniformData(s_ng.cmd, 0, &d->pc, sands_ps_bytes(d->key.shader));
+        SDL_PushGPUFragmentUniformData(s_ng.cmd, 0, &l->pc, sands_ps_bytes(d->key.shader));
         if (d->index_count) {
             SDL_GPUBufferBinding ib = {d->resident ? s_ng.res_indices : s_ng.indices, 0};
             SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_16BIT);
@@ -408,8 +505,8 @@ static int sands_late_present(SDL_GPUTexture *front, SDL_GPUTexture *swap, SDL_G
     for (int k = 0; k < SANDS_LATE_PICTURES; k++)
         if (s_late.pass[k].front == front) p = &s_late.pass[k];
     if (!p) return 0;
-    if (!same || w != p->w || h != p->h) {
-        sands_late_why(1, "the screen differs", w, h);
+    if (!same || w != p->w || h != p->h || !p->screen_copy) {        /* or a pass sands_late_aside holds */
+        sands_late_why(1, p->screen_copy ? "the screen differs" : "its image is shown", w, h);
         sands_late_apply(p);
         return 0;
     }
@@ -528,10 +625,10 @@ static void sands_late_forget(void)
 
 static void sands_late_stats(uint32_t frames)
 {
-    static uint64_t held, shown, redrawn, dropped;
+    static uint64_t held, shown, redrawn, dropped, aside;
     if (frames && s_late.held != held)
-        fprintf(stderr, "[SANDS] last pass per frame: %.2f held, %.2f drawn on the screen, %.2f put back into the picture, %.2f never needed there\n",
-                (double)(s_late.held - held) / frames, (double)(s_late.shown - shown) / frames,
+        fprintf(stderr, "[SANDS] last pass per frame: %.2f held (%.2f of other images), %.2f drawn on the screen, %.2f put back into the picture, %.2f never needed there\n",
+                (double)(s_late.held - held) / frames, (double)(s_late.aside - aside) / frames, (double)(s_late.shown - shown) / frames,
                 (double)(s_late.redrawn - redrawn) / frames, (double)(s_late.dropped - dropped) / frames);
-    held = s_late.held; shown = s_late.shown; redrawn = s_late.redrawn; dropped = s_late.dropped;
+    held = s_late.held; shown = s_late.shown; redrawn = s_late.redrawn; dropped = s_late.dropped; aside = s_late.aside;
 }

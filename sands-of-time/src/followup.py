@@ -87,12 +87,12 @@ def native(text):
     # The frame's last batch: proven frame-scratch depth images lose their
     # final store (discard.h). Only depth images are seeded.
     text = edit(text,
-                '            sands_pass_lifetime(B->queued, B->queued_count, order, plan, sands_postfx_dce_enabled());\n',
+                '            sands_pass_lifetime(B->queued, B->queued_count, order, plan, sands_postfx_dce_enabled(), counted);\n',
                 '            SDL_GPUTexture *seed[4];\n'
                 '            unsigned nseed = 0;\n'
                 '            if (B->frame_end) nseed = sands_zs_seeds(B, brief, order, seed, 4);\n'
                 '            sands_pass_lifetime_seeded(brief, B->queued, B->queued_count, order, plan,\n'
-                '                                       sands_postfx_dce_enabled(), seed, nseed);\n')
+                '                                       sands_postfx_dce_enabled(), counted, seed, nseed);\n')
     text = edit(text, '        ng_boot_stage(64,"first guest draw encoded"); /* RE-SoT */\n',
                 '        ng_boot_stage(64,"first guest draw encoded"); /* RE-SoT */\n'
                 '        if (s_dl.mode) sands_drawlog_draw(draw, reference_pipeline, sampler_count);\n')

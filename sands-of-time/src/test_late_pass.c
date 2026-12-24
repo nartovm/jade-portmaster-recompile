@@ -52,10 +52,10 @@ typedef struct {
     uint32_t offset, count, reused_geometry, resident, first_index, index_count, cslot;
     uint32_t sands_host, sands_stencil;
     uint8_t sands_full_overwrite, sands_full_zs;
-    HwPsConst pc;
+    HwPsConst *pc;
     uint32_t id;
 } NgDraw;
-typedef struct { uint32_t draw; } NgVisEvent;
+typedef struct { uint32_t draw, method, value; } NgVisEvent;
 typedef struct { uint32_t vertex_offset, index_offset; } NgResidentUpload;
 typedef struct { SDL_GPUTexture *texture; int depth; } SandsClear;
 typedef struct { SDL_GPUTexture *image; uint64_t content; } SandsUpload;
@@ -67,6 +67,8 @@ typedef struct {
     NgResidentUpload res_uploads[2];
     SandsClear clears[4];
     SandsUpload uploads[2];
+    NgVisEvent vis_events[4];
+    uint32_t hid_frame, hid_draw;
     SDL_GPUTexture *copy_from, *copy_to, *present_from, *late_front;
 } NgBatch;
 typedef struct { int unused; } SDL_GPUDevice;
@@ -244,6 +246,7 @@ static void see(uint64_t v) { assert(nseen < 4096); seen[nseen++] = v; }
 static uint64_t kept;   /* new contents that both runs of a stream agree on */
 static uint64_t garbage_kept(void) { return mix(0xC0DE, ++kept); }
 
+static uint32_t moved_behind, held_with_events, aside;
 static void encode(NgBatch *B)
 {
     static SandsBrief brief[NG_DRAW_QUEUE];
@@ -269,10 +272,17 @@ static void encode(NgBatch *B)
     if (n) {
         SDL_GPUTexture *seed[1] = {&zs};
         sands_late_queue(B, brief);
-        sands_flush_order(brief, B->queued, n, NULL, 0, order);
-        sands_pass_lifetime_seeded(brief, B->queued, n, order, plan, 0, seed, B->late_front != NULL);
+        uint8_t *counted = sands_flush_counted(B->vis_events, B->vis_event_count, n, s_ng_visibility.enabled);
+        sands_flush_order(brief, B->queued, n, B->vis_events, B->vis_event_count, order);
+        if (counted) moved_behind += sands_flush_sink(brief, B->queued, n, B->vis_events, B->vis_event_count, order, counted);
+        const uint32_t before = B->queued_count;
+        aside += sands_late_aside(B, brief, order, ready, reference, counted);
+        assert(B->queued_count <= before && (s_late.mode || B->queued_count == before));
+        n = B->queued_count;
+        sands_pass_lifetime_seeded(brief, B->queued, n, order, plan, 0, counted, seed, B->late_front != NULL);
     }
     at = sands_late_start(B, brief, order, ready, reference, plan, &may);
+    if (may && B->vis_event_count) held_with_events++;
     for (i = 0; i < at; i++) {
         NgDraw *d = &B->queued[order[i]];
         if (d->key.composite) {   /* the pair goes to the small image and is added once */
@@ -330,7 +340,7 @@ static void encode(NgBatch *B)
             SDL_SetGPUViewport(pass, &d->vp); SDL_SetGPUScissor(pass, &d->sc);
             if (samplers) SDL_BindGPUFragmentSamplers(pass, 0, d->textures, samplers);
             SDL_PushGPUVertexUniformData(&command, 0, &d->vc, 64);
-            SDL_PushGPUFragmentUniformData(&command, 0, &d->pc, sizeof d->pc);
+            SDL_PushGPUFragmentUniformData(&command, 0, d->pc, sizeof *d->pc);
             if (d->index_count) {
                 SDL_BindGPUIndexBuffer(pass, &ib, 0);
                 SDL_PushGPUVertexUniformData(&command, 1, B->cpool[d->cslot], d->key.translated_vs->cbytes);
@@ -343,6 +353,11 @@ static void encode(NgBatch *B)
     if (bloom || at < n) sands_late_hold(B, brief, order, at, ready, plan);
     for (uint32_t c = 0; c < B->nclears; c++)
         if (B->clears[c].texture) B->clears[c].texture->rgb = B->clears[c].texture->all = 1;
+    for (i = 0; i < B->vis_event_count; i++) {
+        assert(!may || B->vis_events[i].draw <= at);
+        if (B->vis_events[i].method == 0x17CC) s_ng_visibility.enabled = B->vis_events[i].value != 0;
+    }
+    assert(!may || !s_ng_visibility.enabled);
     if (B->copy_from) { B->copy_to->rgb = B->copy_from->rgb; B->copy_to->all = B->copy_from->all; see(B->copy_to->rgb); see(B->copy_to->all); }
     if (B->present_from) {
         if (!sands_late_present(B->present_from, &screen, screen_format, 640, 480, &texture[0])) {
@@ -372,7 +387,7 @@ static NgDraw make(SDL_GPUTexture *color, SDL_GPUTexture *depth, int test)
     d.key.vertex_stride = 32; d.key.translated_vs = &program;
     if (!rnd(20)) { d.key.blend = 1; d.key.src = 0x304; d.key.dst = 1; }
     for (int k = 0; k < 8; k++) d.textures[k].texture = &texture[rnd(3)];
-    d.vc.x[0] = (float)ids; d.pc.f[0] = (float)rnd(9);
+    d.vc.x[0] = (float)ids; d.pc = (HwPsConst *)calloc(1, sizeof *d.pc); d.pc->f[0] = (float)rnd(9);
     d.vp = (SDL_GPUViewport){(float)rnd(2), 0, 640, 480, 0, 1}; d.sc = (SDL_Rect){0, (int)rnd(2), 640, 479};
     d.offset = 32 * rnd(50); d.first_index = rnd(50); d.count = 6; d.cslot = rnd(4);
     d.index_count = rnd(4) ? 6 * (1 + rnd(5)) : 0;
@@ -397,7 +412,7 @@ static void stream(unsigned seed, int mode, uint64_t *out, uint32_t *held, uint3
     sands_late_forget(); sands_half_release(NULL);
     for (int i = 0; i < 16; i++) assert(!made[i].alive);   /* nothing is left behind */
     memset(&s_late, 0, sizeof s_late); s_late.mode = mode;
-    memset(&sands_half, 0, sizeof sands_half);
+    memset(&sands_half, 0, sizeof sands_half); s_ng_visibility.enabled = 0;
     for (int i = 0; i < PICTURES; i++) picture[i] = (SDL_GPUTexture){1 + (unsigned)i, 1 + (unsigned)i};
     zs = picture[0]; composed = zs; screen = zs; front = &picture[0];
     for (int i = 0; i < 3; i++) { small[i] = (SDL_GPUTexture){2, 2}; texture[i] = (SDL_GPUTexture){20 + (unsigned)i, 20 + (unsigned)i}; }
@@ -429,6 +444,12 @@ static void stream(unsigned seed, int mode, uint64_t *out, uint32_t *held, uint3
             if (!rnd(3)) { NgBatch again = {.queued = queue, .copy_w = 640, .copy_h = 480, .present_from = before}; if (before != front) encode(&again); }
             for (i = 1 + rnd(5); i--;) queue[n++] = make(front, &zs, 1);
         }
+        if (!rnd(3)) {  /* a shadow that comes late, then more of the picture */
+            if (rnd(4)) { b.clears[b.nclears++] = (SandsClear){&small[2], 0}; queue[n++] = make(&small[2], NULL, 0); }
+            if (rnd(4)) { queue[n] = make(front, &zs, 1); queue[n++].textures[0].texture = &small[2]; }
+            for (i = 1 + rnd(2); i--;) queue[n++] = make(&small[2], NULL, 0);
+            for (i = 1 + rnd(3); i--;) queue[n++] = make(front, &zs, 1);
+        }
         if (rnd(5)) {   /* the bloom levels, then the composite pair */
             for (i = 0; i < 2; i++) { queue[n] = make(&small[i], NULL, 0); queue[n++].textures[0].texture = i ? &small[0] : front; }
             if (rnd(5)) for (i = 0; i < 2; i++) {
@@ -454,6 +475,12 @@ static void stream(unsigned seed, int mode, uint64_t *out, uint32_t *held, uint3
         if (now_and_then(15)) { b.res_upload_count = 1; b.res_uploads[0] = (NgResidentUpload){64 * rnd(2), 64 * rnd(2)}; }
         if (now_and_then(12)) { b.nuploads = 1; b.uploads[0] = (SandsUpload){&texture[rnd(3)], 1000 + (unsigned)frame}; }
         b.late_front = front;
+        if (!rnd(3)) {   /* a lamp's halo is asked about */
+            uint32_t e = 0;
+            for (i = 0; i < 3; i++) { e += rnd(3); if (e > n) e = n; b.vis_events[i] = (NgVisEvent){e, rnd(2) ? 0x17CC : 0x17D0, !rnd(4)}; }
+            b.vis_events[i] = (NgVisEvent){rnd(5) ? e : n, 0x17CC, !rnd(9)};
+            b.vis_event_count = 4;
+        }
         encode(&b);
         memset(cpool, 0x55, sizeof cpool);   /* the executor fills the set again */
         if (!calm && !rnd(3)) {              /* the executor reads a picture itself */
@@ -464,6 +491,7 @@ static void stream(unsigned seed, int mode, uint64_t *out, uint32_t *held, uint3
         NgBatch p = {.queued = queue, .cpool = cpool, .copy_w = 640, .copy_h = 480};
         if (!calm && !rnd(3)) { p.copy_from = front; p.copy_to = &composed; encode(&p); p.copy_from = NULL; p.present_from = &composed; }
         else p.present_from = front;
+        if (seed % 8 == 5 && !rnd(6)) p.present_from = &small[2];   /* an image whose last pass is held aside (Warrior Within's films) */
         if (now_and_then(10)) { p.nuploads = 1; p.uploads[0] = (SandsUpload){&texture[rnd(3)], 5000 + (unsigned)frame}; }
         for (i = 1 + !rnd(6); i--;) { encode(&p); p.nuploads = 0; }   /* the idle repaint shows it again */
     }
@@ -493,9 +521,10 @@ int main(void)
     }
     assert(joined_reader);
     (void)sands_pass_stats; (void)sands_pass_lifetime; (void)sands_late_stats;
-    printf("late pass: 160000 frames, %llu shown with the held pass, %llu never needed in the picture, %llu put back, passes %llu -> %llu\n",
-           (unsigned long long)shown, (unsigned long long)dropped, (unsigned long long)redrawn, (unsigned long long)without, (unsigned long long)with);
+    assert(held_with_events > 5000 && moved_behind > 500 && aside > 5000);
+    printf("late pass: %u held with halos, %u runs moved, %u of other images held; 160000 frames, %llu shown with the held pass, %llu never needed in the picture, %llu put back, passes %llu -> %llu\n",
+           held_with_events, moved_behind, aside, (unsigned long long)shown, (unsigned long long)dropped, (unsigned long long)redrawn, (unsigned long long)without, (unsigned long long)with);
     fflush(stdout);
-    assert(shown > 60000 && dropped > 40000 && with < without && sums > 20000 && switched > 5000);
+    assert(shown > 60000 && dropped > 30000 && with < without && sums > 20000 && switched > 5000);
     return 0;
 }

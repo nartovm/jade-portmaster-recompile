@@ -24,14 +24,15 @@ executable: four lines in a row that agree stop the commit.
 | Edits that quote [rePOP](https://github.com/FulGerNet/rePOP) or [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) to say where a change goes | reSOT contributors; sp00nz | MIT |
 | Edits of the model of the Xbox's sound chip: `src/apu*`, `src/test_apu.*` | the authors of [xemu](https://github.com/xemu-project/xemu): espes, Jannik Vogel, Matt Borgerson | LGPL 2.1 or later |
 | Changes to [SDL](https://github.com/libsdl-org/SDL) 3.4.18: `toolchain/sdl-*`, `toolchain/gpu-trace.*` | Sam Lantinga and contributors, plus rePOP's additions | zlib and MIT |
-| 27 letters of DejaVu Sans for the "Preparing shaders" screen: `src/prepare_font.h` | Bitstream, Inc.; the DejaVu project | DejaVu |
+| Letters of DejaVu Sans, drawn as small pictures: 27 for the "Preparing shaders" screen, `src/prepare_font.h`, and the Latin alphabet of the settings page, `src/page_font.h` | Bitstream, Inc.; the DejaVu project | DejaVu |
 
 `REUSE.toml` has the same for every single file, the texts of the licences are in
 `LICENSES/`. SDL is altered here, and so is its library in a build.
 
 ### Routines written anew
 
-About a hundred of the game's 14 408 routines are repaired or replaced. The
+About 150 of the game's 14 408 routines are repaired or replaced; a third of them
+belong to the copy of Direct3D 8 that is linked into every Xbox game. The
 repairs are edits like "after this line, add that one": a few words of the
 translated text say where. The replacements are our own code. They keep the
 addresses and the order of the data, as the rest of the game expects both, and

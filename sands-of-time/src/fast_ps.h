@@ -6,8 +6,12 @@
  * fast_ps.hlsl's specialization constant 60 takes that value, so what reaches
  * the driver is a sample, a product and, where the draw has them, the alpha
  * test and the fog. The arithmetic is ps_simple's. A case the mode cannot
- * name (border colours, shadow receivers, rare alpha functions) returns 0 and
- * keeps the general program, as does every draw until its program is built. */
+ * name (border colours, rare alpha functions) returns 0 and keeps the general
+ * program, as does every draw until its program is built.
+ *
+ * A surface that a shadow falls on is drawn once more with the caster's
+ * picture, 36 times a frame on map 2201. The general program took 29 cycles
+ * of a Mali-G31 for four pixels of it. */
 #ifndef SANDS_FAST_PS_H
 #define SANDS_FAST_PS_H
 #include <stdint.h>
@@ -18,7 +22,7 @@ enum {
     SANDS_FAST_ON = 1, SANDS_FAST_NOTEX = 2, SANDS_FAST_DIRECT = 4, SANDS_FAST_COLOR_FACTOR = 8,
     SANDS_FAST_ALPHA_FACTOR = 16, SANDS_FAST_TWICE = 32, SANDS_FAST_FOG = 64, SANDS_FAST_OPAQUE_TEX = 128,
     SANDS_FAST_GEQUAL = 256, SANDS_FAST_GREATER = 512, SANDS_FAST_NO_ALPHA = 1024, SANDS_FAST_NO_COLOR = 2048,
-    SANDS_FAST_MODES = 4096, SANDS_FAST_SPEC_ID = 60,
+    SANDS_FAST_SHADOW = 4096, SANDS_FAST_MODES = 8192, SANDS_FAST_SPEC_ID = 60,
     /* NgPipelineKey.sands_fast of a bloom composite drawn by ps_pair_plain or
      * ps_quad_plain, and of the host program ps_sum (composite.hlsl). */
     SANDS_COMPOSITE_PLAIN = 1, SANDS_HOST_SUM = 1
@@ -39,7 +43,11 @@ static inline uint32_t sands_fast_mode(const SandsFastState *s)
 {
     uint32_t mode = SANDS_FAST_ON;
     int color = (s->mask & 7) != 0, alpha;
-    if (s->shadow || s->border) return 0;
+    if (s->border) return 0;
+    if (s->shadow) {        /* outside the picture alpha is 0: "greater" never passes */
+        if (!s->textured || !s->alpha_test || s->alpha_func != 0x204) return 0;
+        mode |= SANDS_FAST_SHADOW;
+    }
     if (s->alpha_test) {
         if (s->alpha_func == 0x206) mode |= SANDS_FAST_GEQUAL;
         else if (s->alpha_func == 0x204) mode |= SANDS_FAST_GREATER;
@@ -58,7 +66,7 @@ static inline uint32_t sands_fast_mode(const SandsFastState *s)
         if (s->color_out == 0x00010C00u) mode |= SANDS_FAST_TWICE;
         if (s->final0 == 0x130C0300u) mode |= SANDS_FAST_FOG;
     }
-    if (!s->textured || (!color && (!alpha || s->opaque_texture)))
+    if (!s->textured || (!s->shadow && !color && (!alpha || s->opaque_texture)))
         mode = (mode | SANDS_FAST_NOTEX) & ~(uint32_t)SANDS_FAST_OPAQUE_TEX;
     else if (s->q_is_one && s->unit_scale) mode |= SANDS_FAST_DIRECT;
     return mode;
@@ -69,10 +77,36 @@ static inline int sands_fast_valid(uint32_t mode)
 {
     if (!(mode & SANDS_FAST_ON) || mode >= SANDS_FAST_MODES) return 0;
     if ((mode & SANDS_FAST_GEQUAL) && (mode & SANDS_FAST_GREATER)) return 0;
+    if ((mode & SANDS_FAST_SHADOW) && (!(mode & SANDS_FAST_GREATER) || (mode & SANDS_FAST_NOTEX))) return 0;
     if ((mode & SANDS_FAST_NOTEX) && (mode & (SANDS_FAST_DIRECT | SANDS_FAST_OPAQUE_TEX))) return 0;
     if ((mode & SANDS_FAST_NO_ALPHA) &&
         (mode & (SANDS_FAST_GEQUAL | SANDS_FAST_GREATER | SANDS_FAST_ALPHA_FACTOR | SANDS_FAST_OPAQUE_TEX))) return 0;
     return !((mode & SANDS_FAST_NO_COLOR) && (mode & (SANDS_FAST_COLOR_FACTOR | SANDS_FAST_TWICE | SANDS_FAST_FOG)));
+}
+
+/* The least alpha that passes the test: the program compares with it instead of
+ * rounding every pixel's alpha to 8 bits. The word is a float's (atest[3], of
+ * no use to ps_simple_alpha). */
+static inline uint32_t sands_alpha_floor(uint32_t func, uint32_t ref)
+{
+    const float least = ((float)(ref & 255) + (func == 0x204 ? 0.5f : -0.5f)) / 255.0f;
+    uint32_t word;
+    memcpy(&word, &least, 4);
+    return word;
+}
+
+/* The constants a mode's program reads (fast_ps.hlsl), by their offsets in
+ * HwPsConst: most draws need none. `prev` is the block last sent, of `pushed`
+ * bytes; the rest of it may differ from `next`. */
+enum { SANDS_PC_FACTOR = 128, SANDS_PC_ALPHA_FLOOR = 412, SANDS_PC_SCALE = 464, SANDS_PC_READ = 480 };
+static inline int sands_fast_ps_changed(const void *prev, uint32_t pushed, const void *next, uint32_t mode)
+{
+    const char *a = (const char *)prev, *b = (const char *)next;
+    if (!a || pushed < SANDS_PC_READ) return 1;
+    if ((mode & SANDS_FAST_COLOR_FACTOR) && memcmp(a + SANDS_PC_FACTOR, b + SANDS_PC_FACTOR, 12)) return 1;
+    if ((mode & SANDS_FAST_ALPHA_FACTOR) && memcmp(a + SANDS_PC_FACTOR + 12, b + SANDS_PC_FACTOR + 12, 4)) return 1;
+    if ((mode & (SANDS_FAST_GEQUAL | SANDS_FAST_GREATER)) && memcmp(a + SANDS_PC_ALPHA_FLOOR, b + SANDS_PC_ALPHA_FLOOR, 4)) return 1;
+    return !(mode & (SANDS_FAST_NOTEX | SANDS_FAST_DIRECT)) && memcmp(a + SANDS_PC_SCALE, b + SANDS_PC_SCALE, 16);
 }
 
 /* Where a packed vertex program takes output `reg`.w from (9: oT0, 10: oT1,

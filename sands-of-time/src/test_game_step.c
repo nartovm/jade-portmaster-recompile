@@ -8,6 +8,10 @@
 #include "game_step.h"
 
 static void nothing(int s) { (void)s; }
+static int page;                 /* the settings page is open (page.h) */
+static uint64_t dark;            /* the screen was off for so long (linux.c) */
+int sands_settings_open(void) { return page; }
+uint64_t sands_dark_wait(void) { return dark; }
 
 int main(void)
 {
@@ -34,6 +38,18 @@ int main(void)
     real = sands_step_now() - from;
     assert(clock >= 50000 && clock <= real && real - clock < 5000);
     assert(sands_step_least() == 16667);
+    /* A whole step: the clock takes the waits, the step not the dark, and with the page open it is 1 ms. */
+    clock = 1040000;
+    assert(sands_step_take(&clock, 1000000) == 40000 && clock == 1040000);
+    clock = 1000000;
+    slept = sands_step_take(&clock, 1000000);
+    assert(slept >= 16667 && clock == 1000000 + slept);
+    dark = 3600000000u;
+    clock = 1040000;
+    assert(sands_step_take(&clock, 1000000) == 40000 && clock == 1040000 + dark);
+    dark = 0; page = 1;
+    clock = 1040000;
+    assert(sands_step_take(&clock, 1000000) == 1000 && clock == 1040000);
     puts("shortest game step OK");
     return 0;
 }

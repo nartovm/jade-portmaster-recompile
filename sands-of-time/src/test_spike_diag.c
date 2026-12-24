@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <math.h>
 #include "spike_diag.h"
+int sands_verbose(void) { return 0; }
 
 static uint64_t fake_total[SANDS_VK_STATS];
 static int fake_vk(uint64_t *out, int count)

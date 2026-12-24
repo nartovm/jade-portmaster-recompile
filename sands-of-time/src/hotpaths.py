@@ -29,6 +29,8 @@ def uniforms(text):
         text = edit(text, old, new)
 
     change('typedef struct NgTranslatedVertex {', """_Static_assert(offsetof(HwPsConst, border_info[1]) == SANDS_PS_SIMPLE &&
+               offsetof(HwPsConst, fac0) == SANDS_PC_FACTOR && offsetof(HwPsConst, atest[3]) == SANDS_PC_ALPHA_FLOOR &&
+               offsetof(HwPsConst, tscale[1]) == SANDS_PC_READ &&
                sizeof(HwPsConst) == SANDS_PS_FULL && NV2A_VSH_CONSTANTS * 16 == SANDS_VS_FULL,
                "Sands shader constant ABI changed");
 typedef struct NgTranslatedVertex {""")
@@ -89,9 +91,29 @@ typedef struct NgTranslatedVertex {""")
     change('''        if (!s_ng.pc_valid || !cur_pc || memcmp(cur_pc,&draw->pc,sizeof draw->pc)) {
             SDL_PushGPUFragmentUniformData(s_ng.cmd,0,&draw->pc,sizeof draw->pc);''',
            '''        uint32_t pcbytes = sands_ps_bytes(draw->key.shader);
-        if (!s_ng.pc_valid || sands_ps_changed(cur_pc,s_ng.pushed_pcbytes,&draw->pc,pcbytes)) {
+        s_fast.encoded++;
+        if (!s_ng.pc_valid || (reads[i] ? sands_fast_ps_changed(cur_pc,s_ng.pushed_pcbytes,&draw->pc,reads[i]) :
+                                          sands_ps_changed(cur_pc,s_ng.pushed_pcbytes,&draw->pc,pcbytes))) {
             SDL_PushGPUFragmentUniformData(s_ng.cmd,0,&draw->pc,pcbytes);
+            s_fast.sent++;
             s_ng.pushed_pcbytes = pcbytes;''')
+    # A specialized program reads a few words of the block: only those are
+    # compared with what was sent (fast_ps.h). A draw that starts on a
+    # stand-in keeps the full comparison.
+    change('    uint8_t reference_draw[NG_DRAW_QUEUE] = {0};\n',
+           '    uint8_t reference_draw[NG_DRAW_QUEUE] = {0};\n'
+           '    uint16_t reads[NG_DRAW_QUEUE]; /* the mode, 0: the whole block */\n')
+    change('        ready[i] = ng_pipeline(key,1);\n        NgPipelineKey general;\n',
+           '        ready[i] = ng_pipeline(key,1);\n'
+           '        reads[i] = ready[i] && s_fast.lean_push && !key->composite && key->shader >= 5 ? key->sands_fast : 0;\n'
+           '        NgPipelineKey general;\n')
+    change('            for (size_t at = offsetof(NgDraw, pc); at < offsetof(NgDraw, pc) + 192; at += 64) __builtin_prefetch(ahead + at);\n',
+           '            size_t pc = offsetof(NgDraw, pc) + (reads[order[oi + 2]] ? SANDS_PC_ALPHA_FLOOR & ~63u : 0);\n'
+           '            for (size_t at = pc; at < pc + 128; at += 64) __builtin_prefetch(ahead + at);\n')
+    # No texture is read: whichever is bound may stay.
+    change('        if (sampler_count && (!bound_textures || memcmp(bound_textures->textures,draw->textures,sampler_count*sizeof draw->textures[0]))) {',
+           '        if (sampler_count && (!bound_textures || (!(reads[i] & SANDS_FAST_NOTEX) &&\n'
+           '                memcmp(bound_textures->textures,draw->textures,sampler_count*sizeof draw->textures[0])))) {')
     change('s_ng.last_pc = *cur_pc;', 'memcpy(&s_ng.last_pc,cur_pc,s_ng.pushed_pcbytes);')
     return text
 

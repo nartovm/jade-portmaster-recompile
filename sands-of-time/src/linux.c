@@ -221,3 +221,60 @@ int sands_vsh_enum(uint32_t *key)
     *key = keys[at++];
     return 1;
 }
+
+// SANDS_STATS=1: every part writes its counts every few seconds (quiet.py).
+int sands_verbose(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("SANDS_STATS");
+        on = e && *e && *e != '0';
+    }
+    return on;
+}
+
+// The console's power button turns the screen off and leaves the game running:
+// on 23 December it drew 7 frames a second for nobody for an hour and a half.
+// Now the title stops at its next frame and the sound chip at its next block,
+// and the rest has nothing to do. bl_power is 0 while the screen is lit.
+// SANDS_DARK=0 plays on in the dark.
+#include <glob.h>
+#include <fcntl.h>
+static _Atomic int s_dark;
+int sands_dark(void) { return atomic_load_explicit(&s_dark, memory_order_relaxed); }
+
+int sands_watch_screen(void)            // the main loop, every few ms
+{
+    static int fd = -2;
+    static Uint64 next;
+    Uint64 now = SDL_GetTicks();
+    char text[8] = {0};
+    int dark;
+    if (now < next) return sands_dark();
+    next = now + 250;
+    if (fd == -2) {
+        const char *e = getenv("SANDS_DARK");
+        glob_t found = {0};
+        fd = -1;
+        if (!(e && *e == '0') && glob("/sys/class/backlight/*/bl_power", 0, NULL, &found) == 0 && found.gl_pathc)
+            fd = open(found.gl_pathv[0], O_RDONLY | O_CLOEXEC);
+        globfree(&found);
+    }
+    if (fd < 0) return 0;
+    dark = pread(fd, text, sizeof text - 1, 0) > 0 && atoi(text) != 0;
+    if (dark != sands_dark()) {
+        fprintf(stderr, "[SANDS] the screen is %s\n", dark ? "off: the game sleeps" : "on again");
+        atomic_store_explicit(&s_dark, dark, memory_order_relaxed);
+    }
+    return dark;
+}
+
+// Any thread but the main one. Microseconds slept, 0 while the screen is lit.
+uint64_t sands_dark_wait(void)
+{
+    Uint64 start;
+    if (!sands_dark()) return 0;
+    start = SDL_GetTicksNS();
+    while (sands_dark()) SDL_Delay(50);
+    return (SDL_GetTicksNS() - start) / 1000;
+}

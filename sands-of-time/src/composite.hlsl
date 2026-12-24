@@ -74,13 +74,16 @@ min16float4 ps_bright(VO i) : SV_Target {
             sands_bright(uv + float2(d.x, -d.y), m) + sands_bright(uv + float2(-d.x, d.y), m)) * 0.25;
 }
 // The depth map for the title (hidden.inc): the farthest of 8x8 pixels, as its
-// distance from the far plane, which 16 bits hold well.
+// distance from the far plane, which 16 bits hold well. A gather reads the four
+// texels around a corner: 16 instead of 64 reads.
 float4 ps_far(BO i) : SV_Target {
-    int3 at = int3(int2(i.pos.xy) * 8, 0);
-    float d = 0.0;
-    [unroll] for (int y = 0; y < 8; y++)
-        [unroll] for (int x = 0; x < 8; x++)
-            d = max(d, tx0.Load(at + int3(x, y, 0)).r);
+    const float2 texel = float2(1.0 / 640.0, 1.0 / 480.0);
+    float2 at = floor(i.pos.xy) * 8.0 + 1.0;
+    float4 m = 0.0;
+    [unroll] for (int y = 0; y < 8; y += 2)
+        [unroll] for (int x = 0; x < 8; x += 2)
+            m = max(m, tx0.Gather(sm0, (at + float2(x, y)) * texel));
+    float d = max(max(m.x, m.y), max(m.z, m.w));
     d = (1.0 - d) * 64.0;
     return float4(d, d, d, d);
 }

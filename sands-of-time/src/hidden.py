@@ -59,7 +59,7 @@ def decoder(text):
 
 def hooks(text):
     """target_hooks.c."""
-    return text + '\n#include "hidden_title.inc"\n'
+    return text + '\n#include "hidden_title.inc"\n#include "walk.inc"\n'
 
 
 AGAIN = {

@@ -150,7 +150,7 @@ static void sands_warm_restore(const SandsWarmKey *saved)
         if (!key.translated_vs) return;
     }
     if (saved->has_ps == 1) {
-        key.specialized_ps = ng_intern_ps(NULL, saved->ps);
+        key.specialized_ps = ng_intern_ps(NULL, saved->ps, 0);
         if (!key.specialized_ps) return;
     }
     ng_pipeline(&key, 1);

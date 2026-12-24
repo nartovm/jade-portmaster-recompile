@@ -17,7 +17,7 @@ static SandsHidden s_hid;
 enum { SANDS_HID_TRIAL = 24, SANDS_HID_REST = 200 };
 #define SANDS_HID_SAVES 45000u                              /* ns of the title's time, an object left out */
 static struct { int on; uint32_t views, rest, rests; uint64_t hidden, ns; } s_hid_worth = {.on = 1};
-static struct { uint64_t views, maps, age, usable, asked, hidden, objects, ns, take, walk, again, unseen, dark; } s_hid_count;
+static struct { uint64_t views, maps, age, usable, asked, hidden, objects, ns, walk, again, unseen, dark; } s_hid_count;
 
 static int sands_hid_on(void) { return s_hid_worth.on && nv2a_hw_hidden_mode(); }
 
@@ -84,18 +84,14 @@ static int sands_hid_bounds(uint32_t object, float *box)
     return 1;
 }
 
-void sands_hid_scene(uint32_t world, uint32_t display)
+/* A view begins: whether its objects are to be noted, then sands_hid_close. */
+static int sands_hid_open(uint32_t display)
 {
-    const float *raw;
     SandsHidCamera camera;
-    const SandsHidCamera *c;
-    uint64_t start;
-    uint32_t frame, node, n = 0;
-    int skip_marked;
-    if (!nv2a_hw_hidden_mode()) return;
+    if (!nv2a_hw_hidden_mode()) return 0;
     if (s_hid_worth.rest) {
         s_hid_worth.on = 0;
-        if (--s_hid_worth.rest) return;
+        if (--s_hid_worth.rest) return 0;
         sands_hid_pause(&s_hid);
         s_hid_worth.on = 1;
     }
@@ -104,26 +100,35 @@ void sands_hid_scene(uint32_t world, uint32_t display)
         if (s_hid_worth.hidden * SANDS_HID_SAVES < s_hid_worth.ns) { s_hid_worth.rest = SANDS_HID_REST; s_hid_worth.rests++; }
         s_hid_worth.views = 0;
     }
-    start = sands_hid_ns();
-    c = sands_hid_camera(display, &camera);
-    sands_hid_begin(&s_hid, c);
+    sands_hid_begin(&s_hid, sands_hid_camera(display, &camera));
     s_hid_count.views++;
+    return 1;
+}
+
+/* Whether an object that the title has found on the screen can be left out,
+ * and so is to be noted with sands_hid_note. */
+static inline int sands_hid_wanted(uint32_t object, uint32_t flags, int skip_marked)
+{
+    return HID_U(object) & 0x4000 && flags & 0x40000 && !(HID_U(object + 8) & 8) && !(skip_marked && flags & 0x20000);
+}
+static inline uint32_t sands_hid_note(uint32_t object, uint32_t place)
+{
+    float box[6], turn[9];
+    const uint32_t m = HID_U(object + 0xC);
+    if (!sands_hid_bounds(object, box)) return 0;
+    for (int i = 0; i < 9; i++) turn[i] = HID_F(m + 16 * (i / 3) + 4 * (i % 3));
+    return sands_hid_object_at(&s_hid, object, box, turn, place);
+}
+
+/* The view's objects are noted; what follows decides which are hidden. */
+static void sands_hid_close(uint32_t n, uint64_t start)
+{
+    const float *raw;
+    uint32_t frame;
     if ((raw = nv2a_hw_hidden_take(&frame))) {
         frame = s_hid.frame - ((s_hid.frame - frame) & 0xFFFF);
         sands_hid_depth(&s_hid, frame, raw);
         s_hid_count.maps++; s_hid_count.age += s_hid.frame - frame;
-    }
-    s_hid_count.take += sands_hid_ns() - start;
-    skip_marked = HID_U(0x430EA8) != 0;
-    for (node = HID_U(world + 0x38); node && n < 8192; node = HID_U(node), n++) {
-        const uint32_t object = HID_U(node + 4), flags = HID_U(object + 4);
-        float box[6], turn[9];
-        /* 4: beyond the edges, as the title has just found. What leaves the
-         * screen counts as gone, and its cells leave with it. */
-        if (flags & 4 || !(HID_U(object) & 0x4000) || !(flags & 0x40000) || HID_U(object + 8) & 8 ||
-            (skip_marked && flags & 0x20000) || !sands_hid_bounds(object, box)) continue;
-        for (int i = 0; i < 9; i++) turn[i] = HID_F(HID_U(object + 0xC) + 16 * (i / 3) + 4 * (i % 3));
-        sands_hid_object(&s_hid, object, box, turn);
     }
     s_hid_count.objects += n;
     sands_hid_gone(&s_hid);
@@ -131,6 +136,25 @@ void sands_hid_scene(uint32_t world, uint32_t display)
     s_hid_count.walk += sands_hid_ns() - start;
     sands_hid_move(&s_hid);
     s_hid_count.usable += (uint64_t)s_hid.usable;
+}
+
+static int s_hid_walked;                /* walk.inc has done this view, sands_walk_test included */
+void sands_hid_scene(uint32_t world, uint32_t display)
+{
+    uint64_t start;
+    uint32_t node, n = 0;
+    int skip_marked;
+    if (s_hid_walked) return;
+    if (!sands_hid_open(display)) return;
+    start = sands_hid_ns();
+    skip_marked = HID_U(0x430EA8) != 0;
+    /* 4: beyond the edges, as the title has just found. What leaves the
+     * screen counts as gone, and its cells leave with it. */
+    for (node = HID_U(world + 0x38); node && n < 8192; node = HID_U(node), n++) {
+        const uint32_t object = HID_U(node + 4), flags = HID_U(object + 4);
+        if (!(flags & 4) && sands_hid_wanted(object, flags, skip_marked)) sands_hid_note(object, 0);
+    }
+    sands_hid_close(n, start);
     start = sands_hid_ns() - start;
     s_hid_count.ns += start; s_hid_worth.ns += start;
 }
@@ -138,22 +162,25 @@ void sands_hid_scene(uint32_t world, uint32_t display)
 /* The draws from here on belong to this object: the renderer notes whether
  * they are transparent and write their depth. */
 static int s_hid_owned;
-static void sands_hid_owner(uint32_t object)
+static void sands_hid_owner_at(uint32_t place)
 {
-    const uint16_t place = object ? *sands_hid_place(&s_hid, object) : 0;
     if (place || s_hid_owned) sands_hid_mark(3, place);
     s_hid_owned = place != 0;
 }
+static void sands_hid_owner(uint32_t object) { sands_hid_owner_at(object ? *sands_hid_place(&s_hid, object) : 0); }
 void sands_hid_owns(uint32_t object) { if (sands_hid_on()) sands_hid_owner(object); }
 
 /* Whether to leave out the drawing of this object. In the check it is drawn
  * after all others, between marks that count its pixels. */
 static uint32_t s_hid_late[SANDS_HID_OBJECTS], s_hid_nlate;
+/* walk.inc: sands_hid_test, done for the whole view at once; the place in object[] + 1. */
+static int sands_walk_hidden(uint32_t object, uint32_t *place);
 int sands_hid_skip(uint32_t object)
 {
+    uint32_t place;
     if (!sands_hid_on()) return 0;
     s_hid_count.asked++;
-    if (!sands_hid_test(&s_hid, object)) { sands_hid_owner(object); return 0; }
+    if (!sands_walk_hidden(object, &place)) { sands_hid_owner_at(place); return 0; }
     s_hid_count.hidden++; s_hid_worth.hidden++;
     if (nv2a_hw_hidden_mode() == 2 && s_hid_nlate < SANDS_HID_OBJECTS) s_hid_late[s_hid_nlate++] = object;
     return 1;
@@ -211,13 +238,14 @@ void sands_hid_end(void)
     if (s_hid.camera_frame[s_hid.frame % SANDS_HID_FRAMES] == s_hid.frame) sands_hid_mark(0, s_hid.frame);
     now = sands_hid_ns();
     if (now < next || !s_hid_count.views) return;
-    if (next) {
+    extern int sands_verbose(void);
+    if (next && sands_verbose()) {
         const double v = (double)s_hid_count.views, m = s_hid_count.maps ? (double)s_hid_count.maps : 1;
         nv2a_hw_hidden_checked(&views, &bad, &pixels, &unowned);
-        fprintf(stderr, "[HID] a view: %.0f objects, %.1f on screen, %.1f of them hidden; depth map %.2f, %.1f views old, usable %.2f; %.0f us (%.0f, %.0f)",
+        fprintf(stderr, "[HID] a view: %.0f objects, %.1f on screen, %.1f of them hidden; depth map %.2f, %.1f views old, usable %.2f; %.0f us (%.0f)",
                 (double)s_hid_count.objects / v, (double)s_hid_count.asked / v, (double)s_hid_count.hidden / v,
                 (double)s_hid_count.maps / v, (double)s_hid_count.age / m, (double)s_hid_count.usable / v, (double)s_hid_count.ns / v / 1000,
-                (double)s_hid_count.take / v / 1000, (double)s_hid_count.walk / v / 1000);
+                (double)s_hid_count.walk / v / 1000);
         fprintf(stderr, "; rested %u times", s_hid_worth.rests);
         fprintf(stderr, "; glass of nobody %.1f; drawn again %.1f, %.1f hidden, %.1f unlit", (double)unowned / v, (double)s_hid_count.again / v, (double)s_hid_count.unseen / v, (double)s_hid_count.dark / v);
         if (views) fprintf(stderr, "; checked %llu, seen in %llu, %llu pixels", (unsigned long long)views, (unsigned long long)bad, (unsigned long long)pixels);

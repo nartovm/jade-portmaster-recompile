@@ -15,6 +15,7 @@
  *   9: Detail distance    (Low / Medium / High / Max)
  *  10: FPS counter        (Off / On)
  *  11: Text size          (100% .. 140%, by 10)
+ *  12: Bloom              (Off / On), 13: Soft glow (Off / On): other titles (page_items.h)
  *
  * Included at the end of options_android.c. Runs on the pad/menu thread. */
 enum { GFX_PRESS = 3, GFX_REST = 2, GFX_PATIENCE = 300 };   /* pad polls; generous so low FPS / stalls never disarm the page */
@@ -133,8 +134,42 @@ static void gfx_activate(int item)
         cur = atomic_load_explicit(&g_sands_gfx.text_size, memory_order_relaxed);
         atomic_store_explicit(&g_sands_gfx.text_size, sands_gfx_clamp_text(cur + step * 10), memory_order_relaxed);
         break;
+    case 12:                                               /* titles whose bloom has no steps */
+        atomic_store_explicit(&g_sands_gfx.postfx, step > 0 ? 3 : 0, memory_order_relaxed);
+        break;
+    case 13:
+        atomic_store_explicit(&g_sands_gfx.glow, step > 0 ? 1 : 0, memory_order_relaxed);
+        s_texture_glow = sands_gfx_glow_enabled(s_post_quality);
+        break;
     }
     save_config();
+}
+
+/* The page over the picture (page.h), with the same lines. */
+#include <time.h>
+#include "page.h"
+#include "page_items.h"
+SandsPage g_sands_page;
+enum { PAGE_LINES = sizeof sands_page_items / sizeof *sands_page_items };
+int sands_page_lines(void) { return PAGE_LINES; }
+int sands_settings_open(void) { return atomic_load_explicit(&g_sands_page.open, memory_order_relaxed); }
+void sands_page_label(int row, char *out, size_t size)
+{
+    resot_native_label(RESOT_NATIVE_GRAPHICS, sands_page_items[row], out, size);
+}
+
+static int gfx_page_pad(uint8_t *rep)
+{
+    struct timespec t;
+    int step, was = s_gfx_open;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    step = sands_page_pad(&g_sands_page, rep, (uint32_t)(t.tv_sec * 1000 + t.tv_nsec / 1000000), PAGE_LINES);
+    if (step) {
+        s_gfx_step = step;
+        gfx_activate(sands_page_items[atomic_load_explicit(&g_sands_page.row, memory_order_relaxed)]);
+        s_gfx_open = was;
+    }
+    return sands_settings_open();
 }
 
 /* The report the game is about to read: 2 digital buttons, 4.. the analog
@@ -143,6 +178,7 @@ void sands_graphics_pad(unsigned port, uint8_t *rep)
 {
     int16_t x;
     int dir;
+    if (!port && gfx_page_pad(rep)) return;
     if (port || !s_gfx_open) return;
     if (rep[5] > 30 || (rep[2] & 0x30)) {                  /* B, Start, Back leave the page */
         s_gfx_open = s_gfx_step = s_gfx_press = s_gfx_rest = s_gfx_wait = s_gfx_held = 0;

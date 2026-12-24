@@ -1,0 +1,32 @@
+--- a/SDL_gpu_vulkan.c
++++ b/SDL_gpu_vulkan.c
+@@ -9497,6 +9497,29 @@
+     return bufferPointer;
+ }
+ 
++// Port only: the memory of a vertex or index buffer itself. Processor and GPU
++// share it here, so what a frame writes once needs no upload and no copy. As
++// with a transfer buffer, `cycle` gives fresh memory while the old one may be
++// read. NULL: this memory is not open to the processor, or needs flushes.
++__attribute__((visibility("default"))) void *SDLCALL RESOT_MapVulkanBuffer(SDL_GPUDevice *device, SDL_GPUBuffer *buffer, bool cycle);
++__attribute__((visibility("default"))) void *SDLCALL RESOT_MapVulkanBuffer(SDL_GPUDevice *device, SDL_GPUBuffer *buffer, bool cycle)
++{
++    VulkanRenderer *renderer = (VulkanRenderer *)device->driverData;
++    VulkanBufferContainer *container = (VulkanBufferContainer *)buffer;
++    const VulkanMemoryAllocation *allocation;
++
++    if (cycle && SDL_GetAtomicInt(&container->activeBuffer->referenceCount) > 0) {
++        VULKAN_INTERNAL_CycleActiveBuffer(renderer, container);
++    }
++    allocation = container->activeBuffer->usedRegion->allocation;
++    if (!allocation->mapPointer ||
++        !(renderer->memoryProperties.memoryTypes[allocation->allocator->memoryTypeIndex].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
++        return NULL;
++    }
++    container->activeBuffer->lastUsedFrame = renderer->frameIndex;
++    return allocation->mapPointer + container->activeBuffer->usedRegion->resourceOffset;
++}
++
+ static void VULKAN_UnmapTransferBuffer(
+     SDL_GPURenderer *driverData,
+     SDL_GPUTransferBuffer *transferBuffer)

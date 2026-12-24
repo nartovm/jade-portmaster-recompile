@@ -18,6 +18,13 @@ def shaders(text, source):
     return edit(text, 'entries = check.ENTRIES + [', 'entries = check.ENTRIES + [("ps_fast", "ps_4_0"), ')
 
 
+def d3d11(text):
+    """nv2a_hw_d3d11.inc: vs_finish, which every vertex program ends with. The
+    other fragment programs read fog.x alone."""
+    return edit(text, '  o.d0 = saturate(d0); o.d1 = saturate(d1); o.fog = float4(fog, 0, 0, 0);',
+                '  o.d0 = saturate(d0); o.d1 = saturate(d1); o.fog = float4(fog, vpad.rgb * (1.0 - fog));')
+
+
 def native(text):
     """nv2a_hw_native.inc, after the other Sands edits."""
     text = edit(text, 'typedef struct NgTranslatedVertex {\n', '#include "fast_ps.h"\n#include "border.h"\ntypedef struct NgTranslatedVertex {\n')
@@ -88,6 +95,7 @@ def native(text):
                 '                reference.sands_fast = 0;\n                ready[i] = ng_pipeline(&reference,0);\n            }\n')
     text = edit(text, '    draw->vc.fogp[0] = s_gpu.fog_param[0]; draw->vc.fogp[1] = s_gpu.fog_param[1];\n',
                 '    draw->key.sands_fast = draw->key.composite ? sands_composite_plain(draw,inputs,ninputs,NULL,0) : sands_fast_draw(draw,inputs,ninputs,NULL,0);\n'
+                '    sands_fast_fog(draw);\n'
                 '    draw->vc.fogp[0] = s_gpu.fog_param[0]; draw->vc.fogp[1] = s_gpu.fog_param[1];\n')
     text = edit(text, '        fprintf(stderr,"[HW native] cold reference waits: %llu, %.1f ms total (draws preserved)\\n",\n',
                 '        sands_fast_stats();\n'
@@ -112,7 +120,7 @@ def native(text):
     text = edit(text, '    NgDraw draw = {0};\n    uint32_t bytes = count*sizeof(HwVertex);\n',
                 '    NgDraw draw = {0};\n    int copy = 0;\n    float copy_scale[2];\n    uint32_t bytes = count*sizeof(HwVertex);\n')
     text = edit(text, '    if(draw.key.shader==0) draw.key.specialized_ps=ng_specialized_ps(&draw.pc); /* RE-SoT */\n',
-                '    if (draw.key.shader) draw.key.sands_fast = sands_fast_draw(&draw,NULL,0,vertices,count);\n'
+                '    if (draw.key.shader) { draw.key.sands_fast = sands_fast_draw(&draw,NULL,0,vertices,count); sands_fast_fog(&draw); }\n'
                 '    else if (!(copy = sands_screen_copy(&draw,vertices,count,copy_scale)))\n'
                 '        draw.key.specialized_ps=ng_specialized_ps(&draw.pc); /* RE-SoT */\n')
     text = edit(text, '    memcpy(s_ng.queued_vertices+s_ng.queued_bytes,vertices,bytes);\n    s_ng.queued_bytes += bytes;\n',

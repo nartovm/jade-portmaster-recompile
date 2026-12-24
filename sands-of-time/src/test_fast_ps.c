@@ -2,6 +2,7 @@
  * ps_simple / ps_simple_alpha paint behind the full vertex outputs, and the
  * sampler's border (border.h) what guest_border mixed in. */
 #include <SDL3/SDL.h>
+#include <stddef.h>
 #include <stdio.h>
 #include "fast_ps.h"
 #include "border.h"
@@ -33,13 +34,13 @@ static SDL_GPUShader *shader(const void *code, size_t size, const char *entry, i
 
 static const char *vertex_source =
     "#version 450\n"
-    "layout(std140,set=1,binding=0) uniform U { vec4 q; };\n"
+    "layout(std140,set=1,binding=0) uniform U { vec4 q, haze; };\n"
     "layout(location=0) out vec4 out_d0; layout(location=1) out vec4 out_d1; layout(location=2) out vec4 out_fog;\n"
     "layout(location=3) out vec4 out_t0; layout(location=4) out vec4 out_t1; layout(location=5) out vec4 out_t2;\n"
     "layout(location=6) out vec4 out_t3;\n"
     "void main() { vec2 p = vec2(gl_VertexIndex & 1, gl_VertexIndex >> 1); float w = 1.0 + p.x * 0.5;\n"
     "gl_Position = vec4((p * 2.0 - 1.0) * w, 0.0, w);\n"
-    "out_d0 = vec4(p.x, p.y, 1.0 - p.x * p.y, 0.2 + 0.8 * p.y); out_d1 = vec4(p, 0.3, 0.4); out_fog = vec4(p.y * 1.6 - 0.3, 0, 0, 0);\n"
+    "out_d0 = vec4(p.x, p.y, 1.0 - p.x * p.y, 0.2 + 0.8 * p.y); out_d1 = vec4(p, 0.3, 0.4); float f = clamp(p.y * 1.6 - 0.3, 0.0, 1.0); out_fog = vec4(f, haze.rgb * (1.0 - f));\n"
     "float t = mix(1.0, 1.0 + p.y, q.x); out_t0 = vec4((p * 2.5 - 0.7) * t, 0.0, t);\n"
     "out_t1 = vec4(p, 1, 2); out_t2 = vec4(p.yx, 3, 4); out_t3 = vec4(p, 5, 6); }\n";
 
@@ -60,7 +61,9 @@ int main(void)
 {
     static uint8_t seen[SANDS_FAST_MODES];
     size_t vbytes, lbytes, worst = 0, differ = 0, border_worst = 0;
-    uint32_t programs = 0, states = 0, bordered = 0;
+    uint32_t programs = 0, states = 0, bordered = 0, compared = 0, noisy = 0, edges = 0, shadows = 0;
+    CHECK(offsetof(Psc, fac0) == SANDS_PC_FACTOR && offsetof(Psc, atest[3]) == SANDS_PC_ALPHA_FLOOR &&
+          offsetof(Psc, tscale) == SANDS_PC_SCALE);
     test_q();
     CHECK(SDL_Init(SDL_INIT_VIDEO));
     dev = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, false, "vulkan");
@@ -124,6 +127,7 @@ int main(void)
             .textured = (r & 0x7000000) != 0, .unit_scale = (r & 0x10000) != 0, .q_is_one = (r & 0x20000) != 0,
             .opaque_texture = (r & 0xC0000) == 0,
         };
+        s.shadow = s.textured && s.alpha_test && s.alpha_func == 0x204 && (r & 0x300000) == 0;
         uint32_t mode = sands_fast_mode(&s), mask = s.mask ? s.mask : 8;
         CHECK(sands_fast_valid(mode));
         if (!s.mask && !s.alpha_test) continue; /* writes neither colour nor coverage that differs */
@@ -132,8 +136,9 @@ int main(void)
         pc.cw[0][0] = s.color_in; pc.cw[0][1] = s.alpha_in; pc.cw[0][2] = s.color_out;
         for (int i = 0; i < 4; i++) { pc.fac0[0][i] = (rnd() & 255) / 255.0f; pc.fogc[i] = (rnd() & 255) / 255.0f; }
         pc.ctl[1] = 1; pc.ctl[2] = s.final0; pc.atest[1] = s.alpha_func; pc.atest[2] = rnd() & 255;
+        pc.atest[3] = sands_alpha_floor(s.alpha_func, pc.atest[2]);
         pc.tscale[0][0] = pc.tscale[0][1] = s.unit_scale ? 1.0f : 0.37f; pc.tscale[0][2] = (float)s.textured;
-        pc.misc[2] = (uint32_t)s.opaque_texture;
+        pc.misc[2] = (uint32_t)s.opaque_texture; pc.misc[1] = (uint32_t)s.shadow; shadows += (uint32_t)s.shadow;
         /* Most opaque states sample a map with a border on one axis or both. The
          * filter's weights have 8 bits, and the shader applies them in another
          * order: on noise that is up to 2/255 before the program doubles it. An
@@ -149,7 +154,7 @@ int main(void)
             if (!kind) memset(pc.border_info, 0, sizeof pc.border_info);
             bordered += kind != 0;
         }
-        float q[4] = {s.q_is_one ? 0.0f : 1.0f, 0, 0, 0};
+        float q[8] = {s.q_is_one ? 0.0f : 1.0f, 0, 0, 0, pc.fogc[0], pc.fogc[1], pc.fogc[2], 0};
         size_t bytes;
         uint32_t *code = sands_fast_specialize(fast_spirv, sizeof fast_spirv, mode);
         uint32_t *small = code ? resot_optimize_fragment(code, sizeof fast_spirv, &bytes) : NULL;
@@ -171,9 +176,18 @@ int main(void)
                         .dst_alpha_blendfactor = s.dst == 0x303 ? SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA : SDL_GPU_BLENDFACTOR_ONE } } } });
             CHECK(pipe);
             if (k) memset(pc.border_info, 0, sizeof pc.border_info);
+            /* The fast program gets noise in every word that
+             * sands_fast_ps_changed does not compare. */
+            Psc sent = pc;
+            for (size_t w = 0; k && w < sizeof sent / 4; w++) {
+                uint32_t *at = (uint32_t *)&sent + w, was = *at;
+                *at = rnd();
+                if (sands_fast_ps_changed(&pc, sizeof pc, &sent, mode)) { *at = was; compared++; }
+                else noisy++;
+            }
             cmd = SDL_AcquireGPUCommandBuffer(dev);
             SDL_PushGPUVertexUniformData(cmd, 0, q, sizeof q);
-            SDL_PushGPUFragmentUniformData(cmd, 0, &pc, sizeof pc);
+            SDL_PushGPUFragmentUniformData(cmd, 0, &sent, sizeof sent);
             SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &(SDL_GPUColorTargetInfo){ .texture = target,
                 .load_op = SDL_GPU_LOADOP_CLEAR, .clear_color = {0.3f, 0.5f, 0.1f, 0.7f} }, 1, NULL);
             SDL_BindGPUGraphicsPipeline(pass, pipe);
@@ -188,12 +202,22 @@ int main(void)
             CHECK(SDL_SubmitGPUCommandBuffer(cmd) && SDL_WaitForGPUIdle(dev));
             const uint8_t *got = SDL_MapGPUTransferBuffer(dev, down, false);
             CHECK(got);
+            /* An alpha that lies on the test's edge to the last bit may fall on
+             * either side: whole rows of the picture have one alpha. */
+            uint32_t edge = 0;
+            for (int i = 0; k && s.alpha_test && i < S * S; i++) {
+                int far = 0;
+                for (int c = 0; c < 4; c++) far |= abs(got[i * 4 + c] - want[i * 4 + c]) > 1;
+                edge += (uint32_t)far;
+            }
+            if (edge > 2 * S) { fprintf(stderr, "mode %03x: %u pixels differ in the alpha test\n", mode, edge); return 1; }
+            edges += edge != 0;
             if (!k) memcpy(want, got, sizeof want);
             else for (int i = 0; i < S * S * 4; i++) {
                 size_t d = (size_t)abs(got[i] - want[i]);
                 if (kind) { if (d > border_worst) border_worst = d; }
-                else { differ += d != 0; if (d > worst) worst = d; }
-                if (d > (kind ? mode & SANDS_FAST_TWICE ? 4 : 2 : 1)) {
+                else if (!edge) { differ += d != 0; if (d > worst) worst = d; }
+                if (d > (kind ? mode & SANDS_FAST_TWICE ? 4 : 2 : 1) && !edge) {
                     fprintf(stderr, "mode %03x pixel %d channel %d: %d, general %d\n", mode, i / 4, i % 4, got[i], want[i]);
                     return 1;
                 }
@@ -203,8 +227,9 @@ int main(void)
         }
         SDL_ReleaseGPUShader(dev, fast);
     }
-    CHECK(bordered > 50);
-    printf("fast fragment programs: %u states, %u programs, largest difference %zu/255 in %zu channels; %u with a border, %zu/255\n",
-           states, programs, worst, differ, bordered, border_worst);
+    CHECK(bordered > 50 && compared && noisy > 100 * states);
+    printf("fast fragment programs: %u states, %u programs, largest difference %zu/255 in %zu channels; %u with a border, %zu/255; "
+           "%.1f of %zu constants needed; an alpha on the edge of its test in %u; %u with a shadow\n",
+           states, programs, worst, differ, bordered, border_worst, (double)compared / states, sizeof(Psc) / 4, edges, shadows);
     return 0;
 }

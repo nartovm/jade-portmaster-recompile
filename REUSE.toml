@@ -44,7 +44,7 @@ SPDX-License-Identifier = "Zlib AND MIT"
 
 # Twenty-seven letters of DejaVu Sans as numbers.
 [[annotations]]
-path = "sands-of-time/src/prepare_font.h"
+path = ["sands-of-time/src/prepare_font.h", "sands-of-time/src/page_font.h"]
 precedence = "override"
 SPDX-FileCopyrightText = ["2003 Bitstream, Inc.", "2026 Maksim Nartov"]
 SPDX-License-Identifier = "LicenseRef-DejaVu"

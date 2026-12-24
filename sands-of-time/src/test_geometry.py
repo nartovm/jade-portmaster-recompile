@@ -21,10 +21,9 @@ units = {
     'unsorted/unsorted_0002': ['00047820'],
     'unsorted/unsorted_0003': ['00058400'],
     'sound/sound_0004': ['000CF790'],
-    'xdk/libc/libc_0001': ['0035244B'],
-    'xdk/d3d8/d3d8_0000': ['0036CC00']
+    'xdk/libc/libc_0001': ['0035244B']
 }
-names = ['00352302', '000E0EF0', '00058400', '000CF790', '0035244B', '0036CC00', '00047820', '000E0B30']
+names = ['00352302', '000E0EF0', '00058400', '000CF790', '0035244B', '00047820', '000E0B30']
 ref = localize.extract(up, 'sub_00352302')
 for unit, addresses in units.items():
     text = (gen / (unit + '.c')).read_text()
@@ -41,7 +40,6 @@ for addr in names:
 fallbacks = localize.GUEST + 'void sub_00352302(void);\n'
 for path, addr in [(stage / 'gen/unsorted/unsorted_0003.c', '00058400'),
                    (stage / 'gen/unsorted/unsorted_0007.c', '000E0EF0'),
-                   (stage / 'd3d8_0000.c', '0036CC00'),
                    (stage / 'gen/xdk/libc/libc_0001.c', '0035244B')]:
     text = path.read_text()
     fn = localize.extract(text, 'sub_' + addr + '_gen')

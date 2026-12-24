@@ -184,13 +184,99 @@ static void sands_flush_order(const SandsBrief *v, const NgDraw *q, uint32_t n, 
     }
 }
 
+/* For each place in the encode order, 0 to n: whether visibility counts the
+ * draw there, after the events at that place. `counting`: at the start. NULL
+ * when it never does. */
+static uint8_t *sands_flush_counted(const NgVisEvent *ev, uint32_t nev, uint32_t n, int counting)
+{
+    static uint8_t counted[NG_DRAW_QUEUE + 1];
+    if (!nev && !counting) return NULL;
+    for (uint32_t at = 0, e = 0; at <= n; at++) {
+        for (; e < nev && ev[e].draw <= at; e++)
+            if (ev[e].method == 0x17CC) counting = ev[e].value != 0;
+        counted[at] = counting != 0;
+    }
+    return counted;
+}
+static int sands_sink_enabled(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("SANDS_SINK"); on = !e || *e != '0'; }
+    return on;
+}
+
+/* Between two visibility events the order above is free, across them it is not:
+ * with a lamp's halo in view the title draws the sword's shadow, then asks
+ * about the halo and draws it into the main picture, and the shadow image
+ * splits the picture's pass in two: 640x480 of colour and depth stored and
+ * loaded again. A run of draws without depth between two runs on the same
+ * targets goes behind the second one when neither has to do with the other's
+ * images and nothing counts it, neither where it is nor where it goes to. The
+ * events between keep their place among the draws that stay and move with them,
+ * as does counted[]. Returns the runs moved. */
+static uint32_t sands_flush_sink(const SandsBrief *v, const NgDraw *q, uint32_t n, NgVisEvent *ev, uint32_t nev,
+                                 uint16_t *order, uint8_t *counted)
+{
+    static uint16_t moved[64];
+    uint32_t e, sunk = 0, at, b0, b1, y1;
+    if (!nev || n < 3 || !sands_sink_enabled()) return 0;
+#define SINK_SAME(a, b) (v[order[a]].color == v[order[b]].color && v[order[a]].depth == v[order[b]].depth)
+    for (b0 = 1; b0 < n; b0++) {
+        const SandsBrief *d = &v[order[b0]];
+        SDL_GPUTexture *front, *zs;
+        uint64_t reads = 0, bit;
+        int fits;
+        uint32_t with;
+        if (SINK_SAME(b0 - 1, b0) || d->depth || d->composite) continue;
+        for (b1 = b0; b1 < n && SINK_SAME(b0, b1); b1++) reads |= v[order[b1]].reads;
+        if (b1 == n || b1 - b0 > 64 || !SINK_SAME(b0 - 1, b1)) { b0 = b1 - 1; continue; }
+        for (y1 = b1; y1 < n && SINK_SAME(b1, y1); y1++) {}
+        front = v[order[b1]].color; zs = v[order[b1]].depth;
+        /* What moves reads neither image of the pass, and the pass not what moves writes. */
+        fits = front != d->color && zs != d->color;
+        if (reads & (sands_image_bit(front) | (zs ? sands_image_bit(zs) : 0)))
+            for (at = b0; fits && at < b1; at++)
+                for (int s = 0; s < 8; s++) {
+                    const SDL_GPUTexture *read = q[order[at]].textures[s].texture;
+                    fits &= !read || (read != front && read != zs);
+                }
+        bit = sands_image_bit(d->color);
+        for (at = b0; fits && at < b1; at++) fits = !counted[at];
+        /* Where they go to: behind the events at y1 too, which end the count
+         * of the last halo, or else before them. */
+        with = !counted[y1];
+        fits = fits && (with || !counted[y1 - 1]);
+        for (at = b0; fits && at < b1; at++) fits = !v[order[at]].composite;
+        for (at = b1; fits && at < y1; at++) {
+            const uint32_t i = order[at];
+            if (v[i].reads & bit)
+                for (int s = 0; s < 8; s++) fits &= q[i].textures[s].texture != d->color;
+            fits &= !v[i].composite;
+        }
+        for (e = 0; fits && e < nev; e++) fits = !(ev[e].draw > b0 && ev[e].draw < b1);
+        if (!fits) { b0 = b1 - 1; continue; }
+        at = b1 - b0;
+        memcpy(moved, order + b0, at * sizeof *order);
+        memmove(order + b0, order + b1, (y1 - b1) * sizeof *order);
+        memcpy(order + y1 - at, moved, at * sizeof *order);
+        memmove(counted + b0, counted + b1, y1 - b1);
+        memset(counted + y1 - at, 0, at);
+        for (e = 0; e < nev; e++) if (ev[e].draw >= b1 && ev[e].draw < y1 + with) ev[e].draw -= at;
+        sunk++;
+        b0 = y1 - at - 1;                           /* the moved run may go on behind the next one */
+    }
+#undef SINK_SAME
+    return sunk;
+}
+
+static uint64_t sands_pass_sunk;
 static void sands_pass_stats(uint32_t frames)
 {
-    static uint64_t runs, blocks;
+    static uint64_t runs, blocks, sunk;
     if (frames)
-        fprintf(stderr, "[SANDS] draw runs per frame: %.1f in guest order, %.1f after ordering\n",
-                (double)(sands_pass_runs - runs) / frames, (double)(sands_pass_blocks - blocks) / frames);
-    runs = sands_pass_runs; blocks = sands_pass_blocks;
+        fprintf(stderr, "[SANDS] draw runs per frame: %.1f in guest order, %.1f after ordering, %.2f moved behind a report\n",
+                (double)(sands_pass_runs - runs) / frames, (double)(sands_pass_blocks - blocks) / frames, (double)(sands_pass_sunk - sunk) / frames);
+    runs = sands_pass_runs; blocks = sands_pass_blocks; sunk = sands_pass_sunk;
 }
 
 /* Only a guaranteed future overwrite kills an image. Absence of a reader
@@ -212,10 +298,11 @@ static int sands_overwrite_known(const SandsOverwrites *set, SDL_GPUTexture *ima
 
 /* seed: images known to be fully overwritten after this batch before anyone
  * reads them (frame-scratch depth at the frame's last batch, discard.h).
+ * counted: sands_flush_counted, or NULL.
  * Seeding only drops their final store; only colour images let a draw be
  * skipped, so seed depth/stencil images only. */
 static void sands_pass_lifetime_seeded(const SandsBrief *v, const NgDraw *q, uint32_t n, const uint16_t *order,
-                                       uint8_t *flags, int eliminate,
+                                       uint8_t *flags, int eliminate, const uint8_t *counted,
                                        SDL_GPUTexture *const *seed, unsigned nseed)
 {
     SandsOverwrites set = {0};
@@ -226,7 +313,7 @@ static void sands_pass_lifetime_seeded(const SandsBrief *v, const NgDraw *q, uin
     for (uint32_t i = n; i-- > 0;) {
         const SandsBrief *d = v + order[i];
         int color_dead = sands_overwrite_known(&set, d->color);
-        if (eliminate && color_dead && !d->depth && !d->composite) {
+        if (eliminate && color_dead && !d->depth && !d->composite && !(counted && counted[i])) {
             /* No depth/stencil, queries or other side effects. Keep the
              * handoff clear for the surviving overwrite. */
             flags[i] = SANDS_SKIP_DRAW;
@@ -267,7 +354,7 @@ static void sands_pass_lifetime_seeded(const SandsBrief *v, const NgDraw *q, uin
 }
 
 static void sands_pass_lifetime(const SandsBrief *v, const NgDraw *q, uint32_t n, const uint16_t *order,
-                                uint8_t *flags, int eliminate)
+                                uint8_t *flags, int eliminate, const uint8_t *counted)
 {
-    sands_pass_lifetime_seeded(v, q, n, order, flags, eliminate, NULL, 0);
+    sands_pass_lifetime_seeded(v, q, n, order, flags, eliminate, counted, NULL, 0);
 }

@@ -16,6 +16,7 @@ add_custom_command(OUTPUT "${native_shaders}/nv2a_native_shaders.h"
     DEPENDS "${LOCAL}/${SANDS_STAGE}/tools/build-native-shaders.py"
             "${LOCAL}/${SANDS_STAGE}/tools/native-vertex-source.py"
             "${LOCAL}/${SANDS_STAGE}/tools/check-hlsl.py"
+            "${LOCAL}/${SANDS_STAGE}/tools/psflags.py"
             "${RT}/kernel/nv2a_hw_d3d11.inc" VERBATIM)
 add_custom_target(resot_native_shaders DEPENDS "${native_shaders}/nv2a_native_shaders.h")
 include(linux.cmake)

@@ -89,12 +89,13 @@ and settings are in `sandsoftime/conf`, and an update leaves them alone.
 | R2 | run along a wall, block |
 | L2 | turn time back |
 | L1, R1 | the wide view, the Prince's own view |
-| L3 + R3 | show or hide the frame counter |
+| L3 + R3 | show or hide the frame counter; held for a second, the port's settings over the game |
+| A + X | leave a film or a scene, also one you have not seen yet |
 | Select + Start for a second | leave the game |
 
-- The buttons do what their labels say. *reSOT Options → Controls* in the main
+- The buttons do what their labels say. *Port Settings → Controls* in the main
   menu assigns every action anew.
-- *reSOT Options → Graphics* has the frame limit, resolution, glow, shadows,
+- *Port Settings → Graphics* has the frame limit, resolution, glow, shadows,
   texture size and filter, and the size of the text, 100 to 140 %. Left and
   Right change a line.
 - A room you enter for the first time can stop the picture for a moment: that is
@@ -115,11 +116,12 @@ as C. Most of the game stays exactly that. On top of it:
 | found in the game and translated | 14 408 |
 | of them, passed through our own compiler passes that keep the Xbox registers and memory addresses in the processor's registers | 13 558 |
 | of them, with floating point moved out of the emulated x87 stack | 72 |
-| edited one by one: rewritten, repaired or opened to those passes | about 106 |
+| edited one by one: rewritten, repaired or opened to those passes | about 150 |
 
 The rewritten ones are those the game spends its time in: matrix products and
-inverses, skeletons, mesh copies, sorting of draws, the queue of commands to the
-GPU. The repaired ones matter as much: the translator had lost 22 comparisons,
+inverses, skeletons, mesh copies, the walk over the objects of a room, sorting of
+draws, and the game's own copy of Direct3D, which now hands the renderer finished
+records instead of commands for the Xbox's chip. The repaired ones matter as much: the translator had lost 22 comparisons,
 and one of them left the camera stuck at a fountain.
 
 **Threads.** The Xbox had one processor. Here the game, the reader of its graphics
@@ -191,7 +193,7 @@ build it first.
   been played through on the console yet.
 - Only the R36S with the RK3326 chip has been tried. Clones with other chips need
   their own system image and libraries.
-- Pause the game before you turn the screen off: it goes on in the dark.
+- With the screen off the game stands still, and goes on when you turn it on again.
 
 ## Credits
 

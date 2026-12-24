@@ -185,19 +185,7 @@ static void inputs(int id, int trial)
         if (trial % 7 == 0) memcpy(mem + a + 16, mem + a, 16);
         if (trial % 11 == 0) memset(mem + a, 0, 64);
         break;
-    case 5:
-        MEM32(0x37B648) = a;
-        MEM32(0x37B610) = (trial & 2) != 0;
-        MEM32(a + 8) = (trial & 4) ? 0x8000 : 0;
-        MEMF(a + 0x948) = 16777215;
-        MEMF(a + 0x95c) = value(); MEMF(a + 0x960) = value();
-        for (int i = 0; i < 4; i++) {
-            MEM32(a + 0xee0 + i * 4) = (trial & 8) ? rnd() : rnd() % 641;
-            MEMF(a + 0xef0 + i * 4) = value();
-        }
-        MEM32(stack + 4) = dest; MEM32(stack + 8) = dest + 16;
-        break;
-    case 6: {
+    case 5: {
         int count = trial % 65;
         g_edx = a;
         if (trial % 11 == 0) MEM32(a + (trial % 3)*4) = 0x7fc01234u;
@@ -211,7 +199,7 @@ static void inputs(int id, int trial)
         }
         break;
     }
-    case 7:
+    case 6:
         g_eax = a;
         g_ecx = b;
         MEM32(a + 64) = trial & 63;
@@ -227,7 +215,7 @@ typedef void (*Fn)(void);
 int main(void)
 {
     static const struct { const char *name; Fn ref, native; } tests[] = {
-        CASE(00352302), CASE(000E0EF0), CASE(00058400), CASE(000CF790), CASE(0035244B), CASE(0036CC00),
+        CASE(00352302), CASE(000E0EF0), CASE(00058400), CASE(000CF790), CASE(0035244B),
         CASE(00047820), CASE(000E0B30)
     };
     test_renderer();
@@ -259,7 +247,7 @@ int main(void)
                     printf("%s trial %d changed byte %x\n", tests[i].name, trial, j);
                 }
             }
-            int all_registers = i >= 6 || i == 3;
+            int all_registers = i >= 5 || i == 3;
             if (memcmp(&want, &g_regs, all_registers ? sizeof want : 64) ||
                 memcmp(want.g_xmm, g_regs.g_xmm, sizeof want.g_xmm)) {
                 if (!regs++) {

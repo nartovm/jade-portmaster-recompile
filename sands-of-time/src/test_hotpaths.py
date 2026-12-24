@@ -355,7 +355,7 @@ static uint32_t dma_resolve(uint32_t p) { return p; }
 '''
 source += '\n'.join(line for line in pb.splitlines() if line.startswith('#define NV097_SET_TEXTURE_')) + '\n'
 source += section(pb, '#define NV_TEX_FIRST', '/* Every distinct texture')
-source += function(pb, 'static void tex_stage_method(')
+source += function(pb, 'static inline void tex_stage_set(') + function(pb, 'static void tex_stage_method(')
 source += r'''
 int main(void) {
     test_queue();

@@ -120,21 +120,21 @@ static inline void sands_hid_begin(SandsHidden *h, const SandsHidCamera *camera)
 }
 
 /* An object of this view's world: its box and the axes of its matrix. Before
- * sands_hid_move. */
-static inline void sands_hid_object(SandsHidden *h, uint32_t object, const float *box, const float *turn)
+ * sands_hid_move. at: its place in object[] + 1 in the last view, or 0; returned. */
+static inline uint32_t sands_hid_object_at(SandsHidden *h, uint32_t object, const float *box, const float *turn, uint32_t at)
 {
-    uint16_t *place = sands_hid_place(h, object);
     SandsHidObject *o;
-    if (!*place) {
-        if (h->objects == SANDS_HID_OBJECTS) return;            /* not found below: visible */
+    if (!at || at > h->objects || h->object[at - 1].object != object) at = *sands_hid_place(h, object);
+    if (!at) {
+        if (h->objects == SANDS_HID_OBJECTS) return 0;          /* not found below: visible */
         o = &h->object[h->objects++];
-        *place = (uint16_t)h->objects;
+        *sands_hid_place(h, object) = (uint16_t)(at = h->objects);
         memset(o, 0, sizeof *o);
         o->object = object;
         memcpy(o->box, box, sizeof o->box);
         memcpy(o->turn, turn, sizeof o->turn);
     } else {
-        o = &h->object[*place - 1];
+        o = &h->object[at - 1];
         if (memcmp(o->box, box, sizeof o->box) || memcmp(o->turn, turn, sizeof o->turn)) {
             /* A stiff object: its centre's way and the turn at its corners.
              * One that changes its shape: the way of its sides, on all axes at once. */
@@ -152,6 +152,11 @@ static inline void sands_hid_object(SandsHidden *h, uint32_t object, const float
         }
     }
     o->seen = h->frame;
+    return at;
+}
+static inline void sands_hid_object(SandsHidden *h, uint32_t object, const float *box, const float *turn)
+{
+    sands_hid_object_at(h, object, box, turn, 0);
 }
 
 /* What the renderer has seen of the objects' draws, by place in object[] + 1.
@@ -325,12 +330,12 @@ static inline int sands_hid_box(const SandsHidden *h, const float *box)
 }
 
 /* Whether the title may leave the object out of this view. */
-static inline int sands_hid_test(SandsHidden *h, uint32_t object)
+static inline int sands_hid_test_at(SandsHidden *h, uint32_t place)
 {
-    const uint16_t place = *sands_hid_place(h, object);
     SandsHidObject *o = &h->object[place - 1];
     if (!place || o->seen != h->frame) return 0;
     o->run = sands_hid_box(h, o->box) ? (uint8_t)(o->run < 100 ? o->run + 1 : 100) : 0;
     return o->run >= SANDS_HID_SURE;
 }
+static inline int sands_hid_test(SandsHidden *h, uint32_t object) { return sands_hid_test_at(h, *sands_hid_place(h, object)); }
 #endif

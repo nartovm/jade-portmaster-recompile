@@ -60,14 +60,14 @@ static uint32_t sands_composite_plain(NgDraw *d, const uint8_t *inputs, uint32_t
     for (unsigned k = 0; k < d->key.composite; k++) {
         const Texture *t = &s_gpu.texs[k];
         if (!sands_level_q_is_one(d, k, inputs, ninputs, vertices, count)) goto general;
-        if (d->pc.border_info[k][2] == 0 && d->pc.border_info[k][3] == 0) continue;
+        if (d->pc->border_info[k][2] == 0 && d->pc->border_info[k][3] == 0) continue;
         kind[k] = sands_border_on() ? sands_border_kind(t->border_color, 0) : 0;
-        if (!kind[k] || !sands_border_size(d->textures[k].texture, d->pc.border_info[k])) goto general;
+        if (!kind[k] || !sands_border_size(d->textures[k].texture, d->pc->border_info[k])) goto general;
     }
     for (unsigned k = 0; k < d->key.composite; k++)
         if (kind[k]) {
             d->textures[k].sampler = ng_sampler_border(&s_gpu.texs[k], kind[k]);
-            d->pc.border_info[k][2] = d->pc.border_info[k][3] = 0;
+            d->pc->border_info[k][2] = d->pc->border_info[k][3] = 0;
         }
     s_plain_composites++;
     return SANDS_COMPOSITE_PLAIN;
@@ -76,8 +76,8 @@ general:
         fprintf(stderr, "[SANDS] a bloom composite keeps its general program:");
         for (unsigned k = 0; k < d->key.composite; k++)
             fprintf(stderr, " %ux%u in %gx%g border %08x mode %g,%g q %d;", s_gpu.texs[k].width, s_gpu.texs[k].height,
-                    d->pc.border_info[k][0], d->pc.border_info[k][1], s_gpu.texs[k].border_color,
-                    d->pc.border_info[k][2], d->pc.border_info[k][3], sands_level_q_is_one(d, k, inputs, ninputs, vertices, count));
+                    d->pc->border_info[k][0], d->pc->border_info[k][1], s_gpu.texs[k].border_color,
+                    d->pc->border_info[k][2], d->pc->border_info[k][3], sands_level_q_is_one(d, k, inputs, ninputs, vertices, count));
         fprintf(stderr, "\n");
     }
     return 0;

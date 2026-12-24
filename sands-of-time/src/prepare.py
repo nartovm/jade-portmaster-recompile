@@ -1,21 +1,31 @@
 """Stage POSIX/AArch64 host sources from pinned rePOP. Never edit upstream or guest C."""
+import actors
 import apu
 import compact
 import direct
+import direct3d
 import expand
+import faint
 import hashlib
 import os
 from pathlib import Path
 import re
 import localize
+import psflags
+import mesh
+import pcpool
+import polls
+import quiet
 import fastps
 import followup
 import hidden
+import hookregs
 import level
 import hotpaths
 import icalls
 import shared_counts
 import splitflags
+import textrack
 import uitext
 
 local = Path(__file__).resolve().parents[1] / 'local'
@@ -218,7 +228,8 @@ def add_graphics_menu(name, text):
         swap('#define RESOT_NATIVE_GRAPHICS_ITEMS 4', '#define RESOT_NATIVE_GRAPHICS_ITEMS 12')
     if name == 'options_android.c':
         emit(Path('port/android/src/gfx_settings.h'), Path(__file__).with_name('gfx_settings.h').read_bytes())
-        emit(Path('port/android/src/graphicsmenu.h'), Path(__file__).with_name('graphicsmenu.h').read_bytes())
+        for header in ('graphicsmenu.h', 'page.h', 'page_font.h', 'page_items.h'):
+            emit(Path('port/android/src') / header, Path(__file__).with_name(header).read_bytes())
         emit(Path('port/android/src/audio_gain.h'), Path(__file__).with_name('audio_gain.h').read_bytes())
         emit(Path('port/android/src/audio_reserve.h'), Path(__file__).with_name('audio_reserve.h').read_bytes())
         swap('static int ini_get(const char *section, const char *key, int fallback)\n',
@@ -316,6 +327,10 @@ def add_graphics_menu(name, text):
              '        }\n'
              '        case 11:\n'
              '            snprintf(out, size, "Text size: %d%%", atomic_load_explicit(&g_sands_gfx.text_size, memory_order_relaxed)); break;\n'
+             '        case 12:\n'
+             '            snprintf(out, size, "Bloom: %s", atomic_load_explicit(&g_sands_gfx.postfx, memory_order_relaxed) ? "On" : "Off"); break;\n'
+             '        case 13:\n'
+             '            snprintf(out, size, "Soft glow: %s", sands_gfx_glow_enabled(s_post_quality) ? "On" : "Off"); break;\n'
              '        default: if (size) out[0] = 0; break;\n'
              '        }\n'
              '    }')
@@ -687,7 +702,7 @@ def add_granular_gfx_native(text):
          '        if (pc->cw[0][0] == 0x08010000u || pc->cw[0][1] == 0x18110000u)\n'
          '            hw_color4(s_gpu.rc.factor0[0], pc->fac0[0]);\n'
          '        pc->ctl[1] = s_gpu.rc.stage_program; pc->ctl[2] = s_gpu.rc.final0;\n'
-         '        if (fast_simple == 2) { pc->atest[1] = s_gpu.alpha_func; pc->atest[2] = s_gpu.alpha_ref; }\n'
+         '        if (fast_simple == 2) { pc->atest[1] = s_gpu.alpha_func; pc->atest[2] = s_gpu.alpha_ref; pc->atest[3] = sands_alpha_floor(s_gpu.alpha_func, s_gpu.alpha_ref); }\n'
          '        if (s_gpu.rc.final0 == 0x130C0300u) {\n'
          '            hw_color4(s_gpu.fog_color, pc->fogc);\n'
          '            { float r = pc->fogc[2]; pc->fogc[2] = pc->fogc[0]; pc->fogc[0] = r; }\n'
@@ -1029,13 +1044,18 @@ def add_cpu_fast_paths(text):
     swap('    sands_flush_order(B->queued, B->queued_count, B->vis_events, B->vis_event_count, order);\n'
          '    for (oi = 0; oi < B->queued_count; oi++) {',
          """    sands_flush_order(B->queued, B->queued_count, B->vis_events, B->vis_event_count, order);
+    /* A draw that visibility counts is never left out (passes.inc). */
+    uint8_t *counted = sands_flush_counted(B->vis_events, B->vis_event_count, B->queued_count, s_ng_visibility.enabled);
+    if (counted)
+        sands_pass_sunk += sands_flush_sink(brief, B->queued, B->queued_count, B->vis_events, B->vis_event_count, order, counted);
+    const uint32_t queued_all = B->queued_count;    /* what sands_late_aside holds leaves order[] */
+    sands_late_aside(B, brief, order, ready, reference_draw, counted);
     uint8_t plan[NG_DRAW_QUEUE] = {0};
     int batch_skip = sands_gfx_skip_layers();
-    if (sands_tile_opt_enabled() && !batch_skip && !s_ng_visibility.enabled &&
-        !B->vis_event_count && s_ng.active != 12 && B->queued_count > 1) {
-        for (i = 0; i < B->queued_count && ready[i]; ++i) {}
-        if (i == B->queued_count) {
-            sands_pass_lifetime(B->queued, B->queued_count, order, plan, sands_postfx_dce_enabled());
+    if (sands_tile_opt_enabled() && !batch_skip && s_ng.active != 12 && B->queued_count > 1) {
+        for (i = 0; i < queued_all && ready[i]; ++i) {}
+        if (i == queued_all) {
+            sands_pass_lifetime(B->queued, B->queued_count, order, plan, sands_postfx_dce_enabled(), counted);
         }
     }
     for (oi = 0; oi < B->queued_count; oi++) {""")
@@ -1369,7 +1389,7 @@ def add_transfer_size_classes(text):
         '     * cached draws referring to older ranges. Never cycle underneath them. */\n'
         '    if (B->vertex_offset + B->queued_bytes > HW_VB_BYTES ||\n'
         '        B->index_offset + B->queued_index_bytes > HW_IB_BYTES) ng_fail("unreserved geometry ring wrap");\n'
-        '    if (staged) { /* RE-SoT: an all-cache-hit run needs no map/copy pass. */\n'
+        '    if (staged && !sands_ring_write(B)) { /* RE-SoT: an all-cache-hit run needs no map/copy pass. */\n'
         '    int is_temp = 0;\n'
         '    SDL_GPUTransferBuffer *transfer = sands_xfer_classes_enabled()\n'
         '        ? sands_xfer_acquire(staged, "vertex transfer bucket", &is_temp)\n'
@@ -1831,7 +1851,7 @@ def add_prewarm(text):
 
 def add_counter(text):
     # Only the swapchain blit gets an overlay, never a guest texture.
-    for name in ('counter.h', 'counter.inc', 'textures.inc', 'composite.h'):
+    for name in ('counter.h', 'counter.inc', 'textures.inc', 'composite.h', 'page.h', 'page_font.h'):
         emit(Path('port/third_party/xboxrecomp/src/kernel') / name,
              Path(__file__).with_name(name).read_bytes())
     def change(old, new):
@@ -1847,6 +1867,8 @@ def add_counter(text):
     change('        if (s_ng.composed) SDL_ReleaseGPUTexture(s_ng.device,s_ng.composed);',
            '        if (sands_meter) SDL_ReleaseGPUTexture(s_ng.device, sands_meter);\n'
            '        sands_meter = NULL; sands_stats = (SandsCounter){0};\n'
+           '        if (sands_page_image) SDL_ReleaseGPUTexture(s_ng.device, sands_page_image);\n'
+           '        sands_page_image = NULL; sands_page_painted = 0;\n'
            '        if (s_ng.composed) SDL_ReleaseGPUTexture(s_ng.device,s_ng.composed);')
     change('static void ng_blit(SDL_GPUTexture *target_image,',
            'static void sands_blit(SDL_GPUTexture *meter, SDL_GPUTexture *target_image,')
@@ -2685,6 +2707,12 @@ def add_kick_history(text):
     emit(Path('port/third_party/xboxrecomp/src/kernel/writetrack.h'),
          Path(__file__).with_name('writetrack.h').read_bytes())
     emit(Path('port/third_party/xboxrecomp/src/kernel/slots.h'), Path(__file__).with_name('slots.h').read_bytes())
+    emit(Path('port/third_party/xboxrecomp/src/kernel/records.h'), Path(__file__).with_name('records.h').read_bytes())
+    for name in ('mesh.h', 'pcpool.inc'):
+        emit(Path('port/third_party/xboxrecomp/src/kernel') / name, Path(__file__).with_name(name).read_bytes())
+    emit(Path('port/third_party/xboxrecomp/src/kernel/kept.h'), Path(__file__).with_name('kept.h').read_bytes())
+    emit(Path('port/third_party/xboxrecomp/src/kernel/pb_join.h'), Path(__file__).with_name('pb_join.h').read_bytes())
+    emit(Path('port/third_party/xboxrecomp/src/kernel/pb_state.h'), Path(__file__).with_name('pb_state.h').read_bytes())
     # Room for the guest's first and last 64 KB once more (guest_edges.h).
     emit(Path('port/third_party/xboxrecomp/src/kernel/guest_edges.h'),
          Path(__file__).with_name('guest_edges.h').read_bytes())
@@ -3106,6 +3134,10 @@ for sub in ['port/game', 'port/android', 'port/windows/src', 'port/third_party/x
                 b'    if (name[0] >= \'0\' && name[0] <= \'9\') __atomic_store_n(&s_scene_level, 1, __ATOMIC_RELAXED);\n'
                 b'    else if (!strcmp(name, "MenuBoot")) __atomic_store_n(&s_scene_level, 0, __ATOMIC_RELAXED);\n'))
         if src.name == 'target_hooks.c':
+            # The page of the port's settings in the main menu and in the pause menu.
+            if data.count(b'    "reSOT Options", "Graphics", "Controls",\n') != 1:
+                raise ValueError('Unexpected names of the menu pages')
+            data = data.replace(b'    "reSOT Options", "Graphics", "Controls",\n', b'    "Port Settings", "Graphics", "Controls",\n')
             # No step shorter than 1/60 s (game_step.h): the frame clock
             # sub_000DB740 has just read the time, so it moves by the wait too.
             old = (b'    if (!raw)\n'
@@ -3115,10 +3147,9 @@ for sub in ['port/game', 'port/android', 'port/windows/src', 'port/third_party/x
             data = data.replace(b'#include "target.h"\n', b'#include "target.h"\n#include "game_step.h"\n')
             data = data.replace(old,
                 b'    if (!raw) {\n'
-                b'        uint64_t slept = sands_step_wait(elapsed, sands_step_least());\n'
-                b'        if (slept) {\n'
-                b'            now += slept;\n'
-                b'            elapsed += slept;\n'
+                b'        uint64_t read = now;\n'
+                b'        elapsed = sands_step_take(&now, previous);\n'
+                b'        if (now != read) {\n'
                 b'            GMEM32(0x007654C8u) = (uint32_t)now;\n'
                 b'            GMEM32(0x007654CCu) = (uint32_t)(now >> 32);\n'
                 b'        }\n'
@@ -3299,7 +3330,8 @@ for sub in ['port/game', 'port/android', 'port/windows/src', 'port/third_party/x
                 b'    if (s_hwvideo_owned) {\n'
                 b'        uint32_t *rgb = NULL, w = 0, h = 0, rect[4] = {0};\n'
                 b'        int fresh = 0;\n'
-                b'        int paused = (int)GMEM32(0x00758540u);\n'
+                b'        extern int sands_dark(void);\n'
+                b'        int paused = (int)GMEM32(0x00758540u) || sands_dark();\n'
                 b'        int loop = (int)GMEM32(0x00758544u);\n'
                 b'        int playing = sands_hwvideo_step(paused, loop, &rgb, &w, &h, &fresh);\n'
                 b'        if (playing && fresh && rgb && w && h) {\n'
@@ -3599,62 +3631,16 @@ void sub_000E0EF0(void)
     g_xmm1 = (GuestXmm){.f={one}};
     g_esp += 4;
 }
-
-void sub_0036CC00(void)
-{
-    if (!(g_fp_control_word & 0x300u)) { sub_0036CC00_gen(); return; }
-    uint8_t *base = (uint8_t *)g_xbox_mem_offset;
-    uint32_t dev = *(const uint32_t *)(base + 0x37B648u);
-    uint32_t out_off_va = *(const uint32_t *)(base + g_esp + 4u);
-    uint32_t out_scl_va = *(const uint32_t *)(base + g_esp + 8u);
-    float c_u32 = *(const float *)(base + 0x42935Cu);
-    float c_half = *(const float *)(base + 0x429354u);
-    float c_mhalf = *(const float *)(base + 0x4293C4u);
-    int32_t ix = *(const int32_t *)(base + dev + 0xEE0u);
-    int32_t iy = *(const int32_t *)(base + dev + 0xEE4u);
-    int32_t iw = *(const int32_t *)(base + dev + 0xEE8u);
-    int32_t ih = *(const int32_t *)(base + dev + 0xEECu);
-    double fx = (double)ix; if (ix < 0) fx += c_u32;
-    double fy = (double)iy; if (iy < 0) fy += c_u32;
-    double fw = (double)iw; if (iw < 0) fw += c_u32;
-    double fh = (double)ih; if (ih < 0) fh += c_u32;
-    float sx_k = *(const float *)(base + dev + 0x95Cu);
-    float sy_k = *(const float *)(base + dev + 0x960u);
-    double ox = (fx * sx_k + *(const float *)(base + dev + 0xEF8u));
-    double oy = (fy * sy_k + *(const float *)(base + dev + 0xEFCu));
-    if ((*(const uint8_t *)(base + dev + 9u) & 0x80u) && *(const uint32_t *)(base + 0x37B610u)) {
-        ox = ox - c_half;
-        oy = oy - c_half;
-    }
-    float sw = (float)(fw * sx_k * c_half);
-    float sh = (float)(fh * sy_k * c_mhalf);
-    float zmin = *(const float *)(base + dev + 0xEF0u);
-    float zmax = *(const float *)(base + dev + 0xEF4u);
-    float zscale = *(const float *)(base + dev + 0x948u);
-    float sz = (float)(((double)zmax - zmin) * zscale);
-    float oz = zmin * zscale;
-    float *ooff = (float *)(base + out_off_va);
-    float *oscl = (float *)(base + out_scl_va);
-    ooff[0] = sw + ox;
-    ooff[1] = (-sh) + oy;
-    ooff[2] = oz;
-    ((uint32_t *)ooff)[3] = 0;
-    oscl[0] = sw;
-    oscl[1] = sh;
-    oscl[2] = sz;
-    ((uint32_t *)oscl)[3] = 0;
-    g_eax = out_scl_va;
-    g_ecx = 0;
-    memcpy(&g_edx, &sz, sizeof sz);
-    g_esp += 12;
-}
 """
             data = data + wave_b_hooks
             # XGAssembleShader (11 stdcall arguments): its programs are kept on
             # disk (vsh_cache.h, linux.c). The buffer object is the one the
             # title's own XGCreateBuffer (0x003C9D6E) makes: count, data, size.
             emit(src.relative_to(up).with_name('loadhold.h'), Path(__file__).with_name('loadhold.h').read_bytes())
-            data = data + b'''
+            emit(src.relative_to(up).with_name('scenes.inc'), Path(__file__).with_name('scenes.inc').read_bytes())
+            for name in ('polls.inc', 'd3d.inc', 'kept.h', 'records.h', 'wave.inc', 'grains.inc', 'mesh.inc', 'mesh.h'):
+                emit(src.relative_to(up).with_name(name), Path(__file__).with_name(name).read_bytes())
+            data = data + b'\n#include "scenes.inc"\n#include "polls.inc"\n#include "wave.inc"\n#include "grains.inc"\n#include "mesh.inc"\n' + b'''
 extern void sub_0036B810(void);
 extern void sub_0036C990(void);
 static void sands_movie_black(void)
@@ -3731,8 +3717,8 @@ void sub_003CDD97(void)
         if src.name in ('options.h', 'options_android.c', 'usb_gamepad.c', 'target_hooks.c'):
             data = add_graphics_menu(src.name, data.decode()).encode()
         if src.name == 'target_hooks.c':
-            data = uitext.hooks(hidden.hooks(data.decode())).encode()
-            for name in ('hidden.h', 'hidden_title.inc', 'text_size.inc', 'menu_middle.inc'):
+            data = hookregs.hooks(uitext.hooks(hidden.hooks(data.decode()))).encode()
+            for name in ('hidden.h', 'hidden_title.inc', 'walk.inc', 'text_size.inc', 'menu_middle.inc'):
                 emit(src.relative_to(up).with_name(name), Path(__file__).with_name(name).read_bytes())
         if src.name == 'resot_hd_font.h':
             text = data.decode()
@@ -3743,7 +3729,7 @@ void sub_003CDD97(void)
             text = replace(text, first, last).replace(last, '')
             data = text.replace(match, match + '    return 0; /* Sands: the letters on the disc */\n').encode()
         if src.name == 'nv2a_pb_exec.c':
-            data = hidden.decoder(direct.indices(hotpaths.texture_registers(data.decode()))).encode()
+            data = direct.methods(hidden.decoder(direct.indices(hotpaths.texture_registers(data.decode())))).encode()
             # RE-SoT: fixed-size copies inline on Cortex-A35, including the
             # 12-byte float3 case. Never read an unused fourth component.
             # Also replace 4x fdiv/255 in fetch_planned with a bit-exact LUT
@@ -3864,7 +3850,7 @@ void sub_003CDD97(void)
             data = data.replace(fnv, b'    uint32_t h = sands_sample_digest((const uint32_t *)p, n, step);\n')
             data = data.replace(b'static uint32_t hw_tex_hash(const Texture *t)\n',
                                 b'#include "resident.h"\nstatic uint32_t hw_tex_hash(const Texture *t)\n')
-            data = level.d3d11(followup.d3d11(add_granular_gfx_d3d11(data.decode()))).encode()
+            data = fastps.d3d11(level.d3d11(followup.d3d11(add_granular_gfx_d3d11(data.decode())))).encode()
             emit(src.parent.relative_to(up) / 'glow_dce.h', Path(__file__).with_name('glow_dce.h').read_bytes())
         if src.name == 'resot_geometry_cache.h':
             text = data.decode()
@@ -3899,8 +3885,8 @@ void sub_003CDD97(void)
             text = add_cpu_fast_paths(add_granular_gfx_native(add_transfer_size_classes(add_stutter_opts(add_half_bloom(add_prewarm(add_texture_memo(add_surface_hash(add_frame_log(text)))))))))
             for name in ('texture16.h', 'texture_formats.inc', 'pso_policy.h'):
                 emit(src.parent.relative_to(up) / name, Path(__file__).with_name(name).read_bytes())
-            text = uitext.native(hidden.native(level.native(fastps.native(followup.native(text)))))
-            for name in ('discard.h', 'followup.inc', 'late_pass.inc', 'fast_ps.h', 'fast_ps.inc', 'border.h', 'border.inc', 'composite.inc', 'screen_copy.h', 'screen_copy.inc', 'level.h', 'level.inc', 'hidden.h', 'hidden.inc', 'ui_sheet.h', 'ui_sheet.inc'):
+            text = psflags.native(textrack.native(faint.native(uitext.native(hidden.native(level.native(fastps.native(followup.native(text))))))))
+            for name in ('discard.h', 'followup.inc', 'late_pass.inc', 'fast_ps.h', 'fast_ps.inc', 'border.h', 'border.inc', 'composite.inc', 'screen_copy.h', 'screen_copy.inc', 'level.h', 'level.inc', 'hidden.h', 'hidden.inc', 'ui_sheet.h', 'ui_sheet.inc', 'faint.h', 'faint.inc', 'textrack.inc', 'ps_flags.h'):
                 emit(src.parent.relative_to(up) / name, Path(__file__).with_name(name).read_bytes())
             emit(src.parent.relative_to(up) / 'compact.h', Path(__file__).with_name('compact.h').read_bytes())
             data = compact.native(hotpaths.small_programs(hotpaths.textures(hotpaths.uniforms(text)))).encode()
@@ -3947,7 +3933,8 @@ void sub_003CDD97(void)
                 raise ValueError('Unexpected EFLAGS definition')
             data = data.replace(eflags, b'/* g_recomp_eflags: in the guest register file (sands_regs.inc). */\n')
         if src.name == 'kernel_bridge.c':
-            data = direct.protect(followup.bridge(data.decode())).encode()
+            data = polls.timers(direct.protect(followup.bridge(data.decode()))).encode()
+            emit(src.relative_to(up).with_name('timer_wait.h'), Path(__file__).with_name('timer_wait.h').read_bytes())
         if src.name == 'xbox_memory_layout.c':
             data = add_kick_history(add_register_file(data.decode())).encode()
         if src.name == 'apu_vp.c':
@@ -3969,7 +3956,7 @@ void sub_003CDD97(void)
                                 b'    SandsTracked track;       /* Sands: whether its pages are closed (writetrack.h) */\n')
             data = data.replace(b'typedef struct {\n    ResotGeometryKey key;', b'#include "writetrack.h"\ntypedef struct {\n    ResotGeometryKey key;', 1)
         if src.name == 'nv2a_direct.inc':
-            data = direct.optimize(add_direct_payload(data.decode())).encode()
+            data = direct.state(direct.optimize(add_direct_payload(data.decode()))).encode()
         if src.name == 'kernel_file.c':
             # read() cannot store into pages closed by writetrack.h.
             old = b'    ssize_t n = read(fd, Buffer, Length);\n'
@@ -4117,19 +4104,24 @@ int main(''')
                 event.type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
                 static SDL_JoystickID device;
                 static unsigned held;
+                static Uint64 both_at;
                 unsigned bit = event.gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_STICK ? 1 :
                                event.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_STICK ? 2 : 0;
                 if (device != event.gbutton.which) {
                     held = 0;
                     device = event.gbutton.which;
                 }
-                if (event.type == SDL_EVENT_GAMEPAD_BUTTON_UP) held &= ~bit;
-                else if (bit && !(held & bit)) {
-                    held |= bit;
-                    if (held == 3) {
+                if (event.type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
+                    /* Held longer, both sticks open the settings page (page.h). */
+                    if (held == 3 && bit && event.common.timestamp - both_at < 700000000ull) {
                         extern void sands_toggle_counter(void);
                         sands_toggle_counter();
                     }
+                    held &= ~bit;
+                }
+                else if (bit && !(held & bit)) {
+                    held |= bit;
+                    if (held == 3) both_at = event.common.timestamp;
                 }
             }
             if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
@@ -4147,7 +4139,7 @@ int main(''')
             text = text.replace('while (SDL_WaitEventTimeout(&event, 8)) {',
                                 'while (SDL_PollEvent(&event)) {')
             text = text.replace('        if (!s_game_running) {',
-                                '        SDL_Delay(4);\n'
+                                '        { extern int sands_watch_screen(void); SDL_Delay(sands_watch_screen() ? 100 : 8); }\n'
                                 '        sands_quit_check(sands_quit_pad, &sands_quit_at);\n'
                                 '        if (!s_game_running) {')
             close = ('                fprintf(stderr, "  [FBWIN] close requested; exiting game process\\n");\n'
@@ -4164,13 +4156,23 @@ int main(''')
                                 '    { extern void sands_panel_start(void); sands_panel_start(); }\n'
                                 '    if (!SDL_Init(SDL_INIT_VIDEO')
             text = text.replace('s_window = SDL_CreateWindow("reSOT - " RESOT_TARGET_NAME, 0, 0,',
-                                's_window = SDL_CreateWindow("reSOT - " RESOT_TARGET_NAME, 640, 480,')
+                                's_window = SDL_CreateWindow(RESOT_TARGET_NAME, 640, 480,')
             text = text.replace('    xbox_FramebufferAndroidSetWindow(s_window);',
                                 '    extern int sands_init_gpu(SDL_Window *);\n'
                                 '    if (!sands_init_gpu(s_window)) return 1;\n'
                                 '    xbox_FramebufferAndroidSetWindow(s_window);')
             text = text.replace('SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "reSOT", message, s_window);','/* Logged to stderr. */')
             data = text.encode()
+        if src.name in direct3d.FILES and 'xbox-demo' not in src.parts:
+            data = direct3d.FILES[src.name](data.decode()).encode()
+        if src.name in mesh.FILES and 'xbox-demo' not in src.parts:
+            data = mesh.FILES[src.name](data.decode()).encode()
+        if src.name in pcpool.FILES and 'xbox-demo' not in src.parts:
+            data = pcpool.FILES[src.name](data.decode()).encode()
+        if src.name == 'resot_native_combiner.h':
+            data = psflags.combiner(data.decode()).encode()
+        if src.name in quiet.FILES:
+            data = quiet.FILES[src.name](data.decode()).encode()
         emit(src.relative_to(up), data)
 for name in ['check-hlsl.py', 'native-vertex-source.py', 'build-native-shaders.py']:
     text = (up/'tools'/name).read_text()
@@ -4190,7 +4192,8 @@ for name in ['check-hlsl.py', 'native-vertex-source.py', 'build-native-shaders.p
         text = text.replace('entries = check.ENTRIES + [', 'entries = check.ENTRIES + [("ps_pair", "ps_4_0"), ("ps_quad", "ps_4_0"), '
                             '("ps_pair_plain", "ps_4_0"), ("ps_quad_plain", "ps_4_0"), ("ps_sum", "ps_4_0"), '
                             '("ps_level", "ps_4_0"), ("ps_bright", "ps_4_0"), ("ps_far", "ps_4_0"), ')
-        text = fastps.shaders(text, Path(__file__).with_name('fast_ps.hlsl').read_text())
+        text = psflags.shaders(fastps.shaders(text, Path(__file__).with_name('fast_ps.hlsl').read_text()))
+        emit('tools/psflags.py', Path(__file__).with_name('psflags.py').read_bytes())
         text = text.replace('fxc = ctypes.WinDLL("d3dcompiler_47.dll")', 'fxc = None')
         text = text.replace('for fmt in ("dxbc", "spirv"):', 'for fmt in ("spirv",):')
     emit('tools/'+name,text.encode())
@@ -4291,6 +4294,11 @@ def localize_lifted():
                     ('main/main_0001.c', 'sub_0001E5F0'),
                     ('main/main_0001.c', 'sub_0001EA40'),
                     ('main/main_0001.c', 'sub_0001ED10'),
+                    ('scripts/scripts_0008.c', 'sub_00256830'),
+                    ('xdk/d3d8/d3d8_0001.c', 'sub_00376920'),
+                    ('unsorted/unsorted_0002.c', 'sub_00042D00'),
+                    ('unsorted/unsorted_0002.c', 'sub_00045980'),
+                    ('unsorted/unsorted_0000.c', 'sub_0002FA00'),
                     ('xdk/xgraphics/xgraphics_0000.c', 'sub_003CDD97')):
         text = sources.get(rel) or (gen / rel).read_text()
         old = f'void {fn}(void)\n{{'
@@ -4320,13 +4328,16 @@ def localize_lifted():
     sources[rel] = hidden.lift(sources.get(rel) or (gen / rel).read_text())
     for rel, name in (('sound/sound_0004.c', 'sub_000CCD30'), ('unsorted/unsorted_0014.c', 'sub_0030AA80'), ('unsorted/unsorted_0014.c', 'sub_002FF660')):
         sources[rel] = hidden.again(sources.get(rel) or (gen / rel).read_text(), name)
+    # The lists of actors, read ahead (actors.h).
+    for rel, name in (('unsorted/unsorted_0008.c', 'sub_000E8AD0'), ('unsorted/unsorted_0008.c', 'sub_000E8950'), ('main/main_0002.c', 'sub_00022F40')):
+        sources[rel] = actors.lift(sources.get(rel) or (gen / rel).read_text(), name)
     # The size of the letters (text_size.inc) and the place of the menu's lines (menu_middle.inc).
     for rel, change in (('unsorted/unsorted_0014.c', uitext.letters), ('scripts/scripts_0010.c', uitext.pages),
                         ('unsorted/unsorted_0001.c', uitext.lines), ('scripts/scripts_0004.c', uitext.sliders)):
         sources[rel] = change(sources.get(rel) or (gen / rel).read_text())
     # The flat copies of the title's indexed meshes, a run of triangles at a time.
     rel = 'sound/sound_0004.c'
-    sources[rel] = expand.loops(sources.get(rel) or (gen / rel).read_text())
+    sources[rel] = mesh.lifted(expand.loops(sources.get(rel) or (gen / rel).read_text()))
     stage_lift(sources)
 
 
@@ -4418,7 +4429,7 @@ def stage_lift(changed):
             os.link(src, dest)
     splitflags.check_retail(repaired)
     shared_counts.check_retail(counted)
-    for name, source in (('sands_regs.h', 'regs.h'), ('sands_apu_mmio.h', 'apu_mmio.h')):
+    for name, source in (('sands_regs.h', 'regs.h'), ('sands_apu_mmio.h', 'apu_mmio.h'), ('actors.h', 'actors.h')):
         data = Path(__file__).with_name(source).read_bytes()
         write_copy(stage / name, data)
         files.add(Path(name))
@@ -4443,6 +4454,9 @@ answer = '    if (CMP_GE(_fas, _fbs)) goto loc_00337C57;'
 if startup.count(answer) != 1 or xapi.count(startup) != 1:
     raise ValueError('Unexpected XAPI start-up')
 xapi = xapi.replace(startup, startup.replace(answer, '    goto loc_00337C57;'))
+if xapi.count('void sub_003373CC(void)\n{') != 1:             # Sleep: polls.inc
+    raise ValueError('Unexpected Sleep')
+xapi = xapi.replace('void sub_003373CC(void)\n{', 'void sub_003373CC_gen(void)\n{')
 emit('xapi_0000.c', yield_to_native(optimise(xapi)).replace('"../../recomp_funcs.h"', '"recomp_funcs.h"').encode())
 
 # RE-SoT: lower the two D3D PCRTC interrupt stores to write-one-to-clear.
@@ -4490,7 +4504,7 @@ d3d = d3d.replace(retry, 'if (CMP_B(_fa, _fb)) {\n        sands_wait_word(&MEM32
                          '        goto loc_00370270;\n    }')
 if d3d.count('void sub_0036CC00(void)\n{') != 1:
     raise ValueError('Unexpected sub_0036CC00 in d3d8_0000.c')
-d3d = d3d.replace('void sub_0036CC00(void)\n{', 'void sub_0036CC00_gen(void)\n{', 1)
+d3d = direct3d.lifted(d3d.replace('void sub_0036CC00(void)\n{', 'void sub_0036CC00_gen(void)\n{', 1))
 emit('d3d8_0000.c', yield_to_native(optimise(store.sub(r'sands_crtc_ack(edi, \1);', d3d))).encode())
 if native_found != NATIVE:
     raise ValueError(f'Not in the lift: {sorted(NATIVE - native_found)}')

@@ -50,6 +50,8 @@ enum { SANDS_VK_MIN_STATS = SANDS_VK_GAPS + 1 };
 typedef struct {
     int enabled;                 /* -1 unset, 0 off, 1 on */
     double threshold_ms;
+    double worst_ms;             /* since the last [PLAY] line */
+    uint32_t told;
     uint64_t last_clk_ns;
     int soc_mC, gpu_mC;
     uint32_t cpu_kHz, gpu_Hz;
@@ -70,6 +72,7 @@ typedef struct {
     uint64_t vk_last[SANDS_VK_STATS];
 } SandsSpikeDiag;
 
+enum { SANDS_SPIKE_LINES = 200 };        /* in one game, unless SANDS_STATS=1 */
 static SandsSpikeDiag s_spike = { .enabled = -1 };
 
 static inline uint64_t sands_mono_ns(void)
@@ -231,9 +234,11 @@ static inline void sands_spike_report(uint32_t frame, double frame_ms, uint64_t 
                                       uint64_t vis_q, uint32_t ref_draws)
 {
     SandsSpikeSnap snap;
+    extern int sands_verbose(void);
+    if (frame_ms > s_spike.worst_ms) s_spike.worst_ms = frame_ms;
     if (!sands_spike_enabled()) return;
     sands_spike_take(&snap);
-    if (frame_ms < s_spike.threshold_ms) return;
+    if (frame_ms < s_spike.threshold_ms || (s_spike.told++ >= SANDS_SPIKE_LINES && !sands_verbose())) return;
     sands_spike_sample_clocks(sands_mono_ns());
     char vk[320];
     sands_spike_format_vk(vk, sizeof vk, &snap);
@@ -256,6 +261,15 @@ static inline void sands_spike_report(uint32_t frame, double frame_ms, uint64_t 
         s_spike.cpu_kHz / 1000, s_spike.gpu_Hz / 1000000,
         snap.up_ms, snap.stage_ms, snap.pass_ms, snap.early_ms, snap.blit_ms,
         snap.io_n, snap.io_ms, snap.io_kib, vk);
+}
+
+/* The longest frame since the last call (quiet.py). */
+double sands_worst_frame(void);
+double sands_worst_frame(void)
+{
+    double ms = s_spike.worst_ms;
+    s_spike.worst_ms = 0;
+    return ms;
 }
 
 #endif

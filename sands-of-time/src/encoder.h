@@ -80,6 +80,7 @@ static void sands_encoder_forget(void);
 static void sands_late_settle(void);
 static void sands_snapshot_before_write(void);
 static void ng_resident_flush_batch(NgBatch *b);
+static int sands_ring_write(const NgBatch *b);
 static void sands_hid_handoff(NgBatch *b);
 static void sands_hid_queued(void);
 static void ng_take_clears_batch(NgBatch *b, SDL_GPUColorTargetInfo *ct, SDL_GPUDepthStencilTargetInfo *ds);

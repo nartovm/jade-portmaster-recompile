@@ -61,7 +61,10 @@ def native(text):
                 'ng_geometry_find(inputs,ninputs,form,g_nv2a_direct_draw,&geometry_key)')
     text = edit(text, '    draw->key.vertex_stride = stride;\n', '    draw->key.vertex_stride = form;\n')
     # Resident vertices.
-    text = edit(text, 'ng_resident_reserve(n*stride,n*6)', 'ng_resident_reserve(n*stride,n*6,stride)')
+    # Not more vertices than the record's range holds: of joined strips
+    # (pb_join.h) each vertex is named several times.
+    text = edit(text, 'ng_resident_reserve(n*stride,n*6)',
+                'ng_resident_reserve((direct->hi-direct->lo<n?direct->hi-direct->lo+1u:n)*stride,n*6,stride)')
     text = edit(text, 'static int ng_resident_reserve(uint32_t vertices,uint32_t indices)\n{\n'
                 '    uint32_t vertex_at=(s_ng.res_vertex_used+127u)&~127u;\n',
                 'static int ng_resident_reserve(uint32_t vertices,uint32_t indices,uint32_t stride)\n{\n'

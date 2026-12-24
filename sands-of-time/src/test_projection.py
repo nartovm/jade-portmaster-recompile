@@ -50,6 +50,33 @@ with tempfile.TemporaryDirectory() as tmp:
             REQUIRE(fclose(out)==0);
         }
         ''' + anchor)
+    # Four textures, cubes, borders, shadows and opaque ones in every mixture:
+    # the program's own word (ps_flags.h) must answer as the uniforms do.
+    anchor = '            resot_ps_key(key,&pc);\n'
+    assert comparisons.count(anchor) == 1
+    comparisons = comparisons.replace(anchor, '''
+            if(run<60) {
+                if(run&1) pc.u[97]=0x8421;
+                if(run%5==3) { pc.f[119]=1; pc.u[97]=(pc.u[97]&~31u)|3; }
+                if(run%5==4) { pc.f[123]=1; pc.u[97]=(pc.u[97]&~0x3E0u)|0x60; }
+                if(run%3==1) pc.f[116]=0.5f;
+                pc.u[133]=run*3&15; pc.u[134]=run*5&15;
+                for(i=1;i<8;i++) { pc.u[i*4]+=(i&3)<<(run&2?16:24); pc.u[i*4+1]+=(i&3)<<24; }
+                for(i=1;i<4;i++) {
+                    pc.f[116+i*4]=pc.f[117+i*4]=1; pc.f[118+i*4]=(run>>i&3)!=0;
+                    if(run%(i+3)==1) { pc.f[152+i*4]=pc.f[153+i*4]=4; pc.f[154+i*4]=run&4?1:-1; pc.f[137+i*4]=0.6f; }
+                }
+            }
+''' + anchor + '            key[RESOT_PS_FLAGS]=sands_ps_flags(key,(const float (*)[4])&pc.f[116],run&4?15:0);\n')
+    # An alpha test may land the other way in a pixel or two at its very edge:
+    # the same sum in another order is a rounding step off.
+    anchor = 'if(delta>2) {'
+    assert comparisons.count(anchor) == 1
+    comparisons = comparisons.replace(anchor, 'static int flips; if(!i) flips=0;\n'
+        '            if(delta>2 && (!pc.u[100] || ++flips>8)) {')
+    anchor = '#include "../../src/kernel/resot_native_specialize.h"'
+    assert comparisons.count(anchor) == 1
+    comparisons = comparisons.replace(anchor, anchor + '\n#include "ps_flags.h"\n')
     (work / 'test_simple_combiner.inc').write_text(
         comparisons.replace('../../src/kernel/', '').replace('_dxbc', '_spirv'))
     run('clang-21', '-O2', '-I', kernel, '-I', work, '-I', up / 'port/render',
@@ -63,14 +90,16 @@ with tempfile.TemporaryDirectory() as tmp:
             compiler / 'spirv-tools/source/opt/libSPIRV-Tools-opt.a', compiler / 'spirv-tools/source/libSPIRV-Tools.a',
             local / 'host-sdl/libSDL3.so', '-Wl,-rpath,' + str(local / 'host-sdl'), '-lm', '-pthread', '-o', exe)
     images = []
-    for mode in '01':
-        print('SANDS_PS_FAST_OPT=' + mode, flush=True)
+    for mode, flags in ('01', '11', '10'):
+        print('SANDS_PS_FAST_OPT=' + mode, 'SANDS_PS_FLAGS=' + flags, flush=True)
         output = work / 'optimized.rgba'
         output.write_bytes(b'')
-        run('env', 'SANDS_PS_FAST_OPT=' + mode, 'SDL_VIDEODRIVER=offscreen', './test_fragment')
+        run('env', 'SANDS_PS_FAST_OPT=' + mode, 'SANDS_PS_FLAGS=' + flags, 'SDL_VIDEODRIVER=offscreen', './test_fragment')
         images.append(output.read_bytes())
     assert len(images[0]) == 64*128*128*4 and images[0] == images[1]
-    print('All 64 optimized fragment outputs byte-identical', flush=True)
+    far = [i // 4 for i in range(len(images[0])) if abs(images[0][i] - images[2][i]) > 2]
+    assert len(set(far)) <= 8, len(set(far))
+    print('All 64 optimized fragment outputs byte-identical, and right without uniforms', flush=True)
     for mode in '012':
         print('SANDS_VS_FAST_OPT=' + mode, flush=True)
         run('env', 'SANDS_VS_FAST_OPT=' + mode, 'SDL_VIDEODRIVER=offscreen', './probe')
