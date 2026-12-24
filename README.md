@@ -45,6 +45,15 @@ build on it, keep the notice. The edits of the sound chip's model come from
 to SDL under the zlib licence. [PROVENANCE.md](PROVENANCE.md) lists whose each
 part is, what a build downloads, and what was left out on purpose.
 
+## Thanks
+
+This port stands on the work of others. [rePOP](https://github.com/FulGerNet/rePOP)
+by the reSOT contributors brought *The Sands of Time* to other systems and is
+where this port began. It is itself built with
+[xboxrecomp](https://github.com/sp00nznet/xboxrecomp) by sp00nz, which turns an
+Xbox program into code for today's processors. Thank you for doing it, and for
+doing it in the open.
+
 ## If you change something
 
 Turn the check on once in your clone:
