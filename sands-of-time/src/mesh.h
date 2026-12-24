@@ -41,7 +41,7 @@ typedef struct {
 typedef struct {
     const SandsMesh *mesh;
     const uint8_t *position, *normal, *colour; /* from vertex `lo` on; the last two may be NULL */
-    const uint8_t *uv;                  /* from uv_lo on */
+    const uint8_t *uv;                  /* from uv_lo on; NULL: none */
     uint32_t mask, alpha, plain;        /* colour = (its word | alpha) ^ mask; plain without an array */
 } SandsMeshDraw;
 
@@ -136,6 +136,37 @@ static inline uint64_t sands_mesh_sum(const uint16_t *list, uint32_t tris)
 #endif
 }
 
+/* -- Strips: the title draws a patch of water a row at a time, corners a, b,
+ * a + 1, b + 1 ... of the same two arrays. All its rows make one list. -- */
+typedef struct { uint32_t count; uint16_t a, b; } SandsStrip;
+enum { SANDS_STRIPS_MOST = 256 };
+static inline uint32_t sands_strips_tris(const SandsStrip *s, uint32_t n)
+{
+    uint32_t tris = 0;
+    for (uint32_t i = 0; i < n; i++) tris += s[i].count > 2 ? s[i].count - 2 : 0;
+    return tris;
+}
+static inline uint64_t sands_strips_sum(const SandsStrip *s, uint32_t n)
+{
+    uint64_t h = n;
+    for (uint32_t i = 0; i < n; i++) {
+        h = (h ^ ((uint64_t)s[i].count << 32 | (uint32_t)s[i].a << 16 | s[i].b)) * 0x9E3779B97F4A7C15ull;
+        h ^= h >> 29;
+    }
+    return h;
+}
+/* The list sands_mesh_make takes, 8 numbers for each triangle; every second
+ * one the other way round, as the graphics chip turns them. */
+static inline void sands_strips_list(const SandsStrip *s, uint32_t n, uint16_t *out)
+{
+    for (; n--; s++)
+        for (uint32_t i = 0; i + 2 < s->count; i++, out += 8) {
+            const uint32_t at[3] = {i + (i & 1), i + !(i & 1), i + 2};
+            for (uint32_t v = 0; v < 3; v++) out[v] = (uint16_t)((at[v] & 1 ? s->b : s->a) + at[v] / 2);
+            memset(out + 3, 0, 5 * sizeof *out);
+        }
+}
+
 /* -- The executor's side -- */
 /* The first `n` corners written out as the title does. */
 static inline void sands_mesh_flat(const SandsMeshDraw *m, uint32_t n, uint8_t *out)
@@ -148,7 +179,8 @@ static inline void sands_mesh_flat(const SandsMeshDraw *m, uint32_t n, uint8_t *
         if (m->normal) memcpy(out + 12, m->normal + (size_t)p * 12, 12);
         else memset(out + 12, 0, 12);
         memcpy(out + 24, &bgra, 4);
-        memcpy(out + 28, m->uv + (size_t)where[index[i]] * 8, 8);
+        if (m->uv) memcpy(out + 28, m->uv + (size_t)where[index[i]] * 8, 8);
+        else memset(out + 28, 0, 8);
     }
 }
 #ifdef SANDS_COMPACT_H

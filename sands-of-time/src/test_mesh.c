@@ -107,10 +107,62 @@ static void one(void)
     }
 }
 
+/* A patch of water: its strips drawn one by one as the title sends them, 36
+ * bytes a corner of which it writes 24, beside the one list made of them. */
+static void water(void)
+{
+    static uint16_t list[SANDS_STRIPS_MOST * 256 * 8];
+    static uint8_t room[sizeof(SandsMesh) + SANDS_STRIPS_MOST * 256 * 18 + 256];
+    static uint32_t record[(sizeof(SandsMeshDraw) + 65536 * 32) / 4];
+    static uint8_t flat[SANDS_STRIPS_MOST * 32 * 3 * 36];
+    SandsStrip s[24];
+    const uint32_t n = 1 + rnd() % 24, wide = 2 + rnd() % 15;
+    SandsMesh *m = (SandsMesh *)room;
+    SandsMeshDraw *draw = (SandsMeshDraw *)record;
+    uint32_t tris, k = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        s[i].count = 2 * wide - rnd() % 2;
+        s[i].a = (uint16_t)(rnd() % 300); s[i].b = (uint16_t)(rnd() % 4 ? s[i].a + wide : rnd() % 300);
+    }
+    if (s[0].count < 3) s[0].count = 3;
+    for (uint32_t at = POSITION; at < CTX; at += 4) { const uint32_t r = rnd(); memcpy(mem + at, &r, 4); }
+    tris = sands_strips_tris(s, n);
+    sands_strips_list(s, n, list);
+    assert(sands_mesh_make(m, list, tris, &work) <= sands_mesh_room(tris) && m->tris == tris);
+    sands_mesh_take(draw, m, mem + POSITION, mem + NORMAL, NULL, NULL);
+    draw->mask = draw->alpha = draw->plain = 0;
+    sands_mesh_flat(draw, tris * 3, flat);
+    for (uint32_t i = 0; i < n; i++) {
+        uint8_t strip[256][24];
+        uint16_t a = s[i].a, b = s[i].b;
+        for (uint32_t v = 0; v < s[i].count; v++) {     /* 0x000CFFD0 */
+            const uint32_t from = v & 1 ? b++ : a++;
+            memcpy(strip[v], mem + POSITION + from * 12, 12);
+            memcpy(strip[v] + 12, mem + NORMAL + from * 12, 12);
+        }
+        for (uint32_t v = 0; v + 2 < s[i].count; v++) { /* NG_IDX of a strip */
+            const uint32_t at[3] = {v & 1 ? v + 1 : v, v & 1 ? v : v + 1, v + 2};
+            for (uint32_t c = 0; c < 3; c++, k++) {
+                static const uint8_t none[12];
+                assert(!memcmp(flat + k * 36, strip[at[c]], 24) && !memcmp(flat + k * 36 + 24, none, 12));
+            }
+        }
+    }
+    assert(k == tris * 3);
+    {   /* another row is another list */
+        const uint64_t sum = sands_strips_sum(s, n);
+        SandsStrip *one = s + rnd() % n;
+        assert(sands_strips_sum(s, n) == sum);
+        if (rnd() % 2) one->a ^= (uint16_t)(1 + rnd() % 65535); else one->count ^= 1 + rnd() % 255;
+        assert(sands_strips_sum(s, n) != sum);
+    }
+}
+
 int main(void)
 {
     mem = calloc(1, GUEST);
     for (int i = 0; i < 6000; i++) one();
-    puts("mesh: 6000 meshes by reference are the same as written out");
+    for (int i = 0; i < 4000; i++) water();
+    puts("mesh: 6000 meshes and 4000 patches of water by reference are the same as written out");
     return 0;
 }

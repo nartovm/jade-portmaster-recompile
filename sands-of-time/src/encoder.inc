@@ -479,6 +479,9 @@ static void ng_resident_flush_batch(NgBatch *b)
     if (is_temp) SDL_ReleaseGPUTransferBuffer(s_ng.device, transfer);
 }
 
+#include "queued.h"
+static SandsQueued s_queued;            /* executor thread */
+
 /* The queue as one batch; the executor continues in the next buffer set
  * (waiting for it to be free), with the ring positions and counts the flush
  * used to leave behind. */
@@ -530,6 +533,7 @@ static NgBatch *sands_handoff(void)
     s_ng.vertex_offset = b->vertex_offset + b->queued_bytes;
     s_ng.index_offset = b->index_offset + b->queued_index_bytes;
     s_ng.queued_count = s_ng.queued_bytes = s_ng.queued_index_bytes = 0;
+    sands_queued_reset(&s_queued);
     s_ng.ccount = s_ng.pcount = s_ng.pccount = 0;
     s_ng.vis_event_count = 0;
     s_ng.res_upload_count = s_ng.res_upload_bytes = 0;
@@ -730,6 +734,19 @@ static void sands_present_at_flip(void)
     if (xbox_FramebufferLimitDue()) ng_present(1);
 }
 
+/* The queue's images, up to now (queued.h). 0: too many of them. */
+static int sands_queue_known(void)
+{
+    SandsQueued *q = &s_queued;
+    for (; q->draws < s_ng.queued_count; q->draws++) {
+        const NgDraw *d = &s_ng.queued[q->draws];
+        int room = sands_queued_image(q, 0, d->color) & sands_queued_image(q, 1, d->depth);
+        if (!d->sands_host) for (unsigned k = 0; k < 8; k++) room &= sands_queued_image(q, 2 + k, d->textures[k].texture);
+        if (!room) return 0;
+    }
+    return 1;
+}
+
 /* Whether a queued draw renders to, or samples, either image. A clear of a
  * target no queued draw touches needs no flush: held as a load op, it waits
  * for the target's next pass, and recorded at once it comes before draws
@@ -737,6 +754,7 @@ static void sands_present_at_flip(void)
  * the middle of the frame two or three times a frame (16 December). */
 static int sands_queue_touches(SDL_GPUTexture *a, SDL_GPUTexture *b)
 {
+    if (sands_queue_known()) return (sands_queued_use(&s_queued, a) | sands_queued_use(&s_queued, b)) != 0;
     for (uint32_t i = 0; i < s_ng.queued_count; i++) {
         const NgDraw *d = &s_ng.queued[i];
         if ((a && (d->color == a || d->depth == a)) || (b && (d->color == b || d->depth == b))) return 1;
@@ -752,6 +770,7 @@ static int sands_queue_touches(SDL_GPUTexture *a, SDL_GPUTexture *b)
  * a queued draw touches its target. */
 static int sands_queue_renders_to(SDL_GPUTexture *color)
 {
+    if (sands_queue_known()) return sands_queued_use(&s_queued, color) & SANDS_QUEUED_COLOR;
     for (uint32_t i = 0; i < s_ng.queued_count; i++)
         if (s_ng.queued[i].color == color) return 1;
     return 0;

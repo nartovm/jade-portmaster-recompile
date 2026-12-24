@@ -9,8 +9,10 @@ def change(text, old, new, count=1):
 
 
 def lifted(text):
-    """sound_0004.c, after expand.loops: the routine that writes a mesh out."""
-    return change(text, 'void sub_000D1700(void)\n{', 'void sub_000D1700_gen(void)\n{')
+    """sound_0004.c, after expand.loops: the routines that write out a mesh and a patch of water."""
+    for name in ('sub_000D1700', 'sub_000CFF00'):
+        text = change(text, f'void {name}(void)\n{{', f'void {name}_gen(void)\n{{')
+    return text
 
 
 def direct(text):

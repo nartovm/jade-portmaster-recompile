@@ -9,7 +9,7 @@ recipe: scripts that turn the image of your own Xbox disc into a port, and all
 we wrote to make it run well on four small cores and 1 GB of memory.
 
 The port is in the folder [sands-of-time](sands-of-time/). On the R36S it plays at
-640×480, 41 to 59 frames a second.
+640×480: 26 to 58 frames a second in play, depending on the room.
 
 *По-русски: [README.ru.md](README.ru.md)*
 

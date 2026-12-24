@@ -7,9 +7,10 @@ other languages of the disc.
 | On the console | Frames a second |
 |---|---|
 | Title screen, main menu | 59 |
-| Seven rooms from all over the game | 49 to 56 |
-| The heaviest view in the game (Aviary) | 41 |
-| After an hour of play, the console at 80 °C and more | about a third lower |
+| A small room | 58 |
+| Three larger rooms, one of them with a fight | 42 to 45 |
+| The heaviest rooms: the reservoir, a fight in the library | 26 to 36 |
+| After an hour of play, the console at 80 °C and more | about a fifth lower |
 
 The Xbox game counts time in steps of 1/30 s. Here every step is as long as the
 frame really took, so the game runs at the right speed at any frame rate. The

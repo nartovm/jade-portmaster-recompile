@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import localize
 import psflags
+import lists
 import mesh
 import pcpool
 import polls
@@ -2709,7 +2710,7 @@ def add_kick_history(text):
          Path(__file__).with_name('writetrack.h').read_bytes())
     emit(Path('port/third_party/xboxrecomp/src/kernel/slots.h'), Path(__file__).with_name('slots.h').read_bytes())
     emit(Path('port/third_party/xboxrecomp/src/kernel/records.h'), Path(__file__).with_name('records.h').read_bytes())
-    for name in ('mesh.h', 'pcpool.inc'):
+    for name in ('mesh.h', 'lists.h', 'queued.h', 'pcpool.inc'):
         emit(Path('port/third_party/xboxrecomp/src/kernel') / name, Path(__file__).with_name(name).read_bytes())
     emit(Path('port/third_party/xboxrecomp/src/kernel/kept.h'), Path(__file__).with_name('kept.h').read_bytes())
     emit(Path('port/third_party/xboxrecomp/src/kernel/pb_join.h'), Path(__file__).with_name('pb_join.h').read_bytes())
@@ -4168,6 +4169,8 @@ int main(''')
             data = direct3d.FILES[src.name](data.decode()).encode()
         if src.name in mesh.FILES and 'xbox-demo' not in src.parts:
             data = mesh.FILES[src.name](data.decode()).encode()
+        if src.name in lists.FILES and 'xbox-demo' not in src.parts:
+            data = lists.FILES[src.name](data.decode()).encode()
         if src.name in pcpool.FILES and 'xbox-demo' not in src.parts:
             data = pcpool.FILES[src.name](data.decode()).encode()
         if src.name == 'resot_native_combiner.h':
