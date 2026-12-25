@@ -297,6 +297,9 @@ class Kit:
                            (q := Path(os.path.normpath(BUILD / p.strip()))).is_relative_to(UP)]
         # What the translator writes beside its code comes from here.
         wanted += [x / 'templates/runtime' / n for n in ('recomp_types.h',) if (x / 'templates/runtime' / n).exists()]
+        # Only what rePOP itself has: the translator also leaves files of its own there.
+        theirs = set(text_of('git', 'ls-tree', '-r', '--name-only', 'HEAD', cwd=UP).splitlines())
+        wanted = [p for p in wanted if p.relative_to(UP).as_posix() in theirs]
         for file in sorted(set(wanted)):
             if 'gen' in file.relative_to(UP).parts:
                 raise SystemExit(f'The game in translation: {file}')
