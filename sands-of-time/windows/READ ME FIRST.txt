@@ -23,4 +23,5 @@ What you have made has the game in it. It is for your own console and for
 nobody else: do not share it.
 
 What is here and whose it is: PROVENANCE.md and LICENSES. The compiler is
-LLVM 21.1.8 as built by MSYS2, with its licences in compiler\licenses.
+LLVM 21.1.8 and Python is 3.14.11, both as built by MSYS2; their licences
+are in compiler\licenses and python\licenses.

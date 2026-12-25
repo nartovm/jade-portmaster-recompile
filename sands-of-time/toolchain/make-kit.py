@@ -36,19 +36,26 @@ MSYS = 'https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-'
 # The compiler for Windows: LLVM 21.1.8 as MSYS2 builds it. The one from llvm.org
 # cannot load the passes of this port. The C++ headers and the C library are only
 # for building those passes here.
-COMPILER = {
-    'clang-21.1.8-4': None, 'clang-libs-21.1.8-4': None, 'llvm-21.1.8-4': None, 'llvm-libs-21.1.8-4': None,
-    'llvm-tools-21.1.8-4': None, 'lld-21.1.8-4': None, 'compiler-rt-21.1.8-4': None, 'libc++-21.1.8-1': None,
-    'libunwind-21.1.8-1': None, 'zlib-1.4-3': None, 'zstd-1.6.0-1': None,
-    'headers-git-13.0.0.r380.gb83511db8-1': None, 'crt-git-13.0.0.r380.gb83511db8-1': None,
-    'libwinpthread-14.0.0.r777.g38da246f8-2': None, 'winpthreads-14.0.0.r777.g38da246f8-2': None,
-}
+COMPILER = (
+    'clang-21.1.8-4', 'clang-libs-21.1.8-4', 'llvm-21.1.8-4', 'llvm-libs-21.1.8-4',
+    'llvm-tools-21.1.8-4', 'lld-21.1.8-4', 'compiler-rt-21.1.8-4', 'libc++-21.1.8-1',
+    'libunwind-21.1.8-1', 'zlib-1.4-3', 'zstd-1.6.0-1',
+    'headers-git-13.0.0.r380.gb83511db8-1', 'crt-git-13.0.0.r380.gb83511db8-1',
+    'libwinpthread-14.0.0.r777.g38da246f8-2', 'winpthreads-14.0.0.r777.g38da246f8-2',
+)
 SUMS = ROOT / 'toolchain/make-kit.sums'
 PROGRAMS = ('clang.exe', 'ld.lld.exe', 'llvm-nm.exe', 'llvm-strip.exe')
 LIBRARIES = ('libLLVM-21.dll', 'libclang-cpp.dll', 'libc++.dll', 'libunwind.dll', 'libwinpthread-1.dll', 'libz-1.dll', 'libzstd.dll')
-PYTHON = 'https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-amd64.zip'
-CAPSTONE = ('https://files.pythonhosted.org/packages/da/72/ff7894c2fb5716d9a3ce9c27ba34b29d991a11d8442d2ef0fcdc5564ba7e/'
-            'capstone-5.0.6-py3-none-win_amd64.whl')
+# Python as MSYS2 builds it, with the same compiler. The one from python.org comes
+# with a library of Microsoft's that is not free, vcruntime140.dll.
+PYTHON = ('python-3.14.11-1', 'python-capstone-5.0.6-4', 'libffi-3.8.3-1', 'xz-5.8.5-1', 'zlib-1.4-3')
+PYTHON_DLLS = ('libpython3.14.dll', 'libffi-8.dll', 'liblzma-5.dll', 'libz-1.dll')
+PYTHON_PARTS = ('_bisect', '_blake2', '_csv', '_ctypes', '_heapq', '_json', '_lzma', '_md5', '_pickle', '_queue', '_random',
+                '_sha1', '_sha2', '_sha3', '_statistics', '_struct', 'array', 'binascii', 'math', 'select', 'zlib')
+# Of its library, what a build has no use for.
+PYTHON_LEFT = {'EXTERNALLY-MANAGED', 'Tools', '__pycache__', '_pyrepl', 'asyncio', 'curses', 'dbm', 'ensurepip', 'idlelib',
+               'lib-dynload', 'pydoc_data', 'site-packages', 'sqlite3', 'test', 'tkinter', 'turtledemo', 'unittest', 'venv',
+               'wsgiref', 'xmlrpc', 'antigravity.py', 'pydoc.py', 'turtle.py', 'this.py'}
 PASSES = ('guest_addr', 'code_ahead', 'localize_fp')
 
 
@@ -75,6 +82,20 @@ def fetch(url):
     if known.get(name) != digest:
         raise SystemExit(f'{name}: SHA-256 {digest} is not the one in {SUMS.name}')
     return dest
+
+
+def unpacked(names, folder):
+    """Packages of MSYS2 in one folder."""
+    into = CACHE / folder
+    stamp = into / '.unpacked'
+    archives = [fetch(f'{MSYS}{name}-any.pkg.tar.zst') for name in names]
+    if not stamp.exists() or stamp.read_text() != str(names):
+        shutil.rmtree(into, ignore_errors=True)
+        into.mkdir()
+        for archive in archives:
+            run('tar', '-xf', archive, '-C', into, 'clang64')
+        stamp.write_text(str(names))
+    return into / 'clang64'
 
 
 def commands(target):
@@ -312,31 +333,30 @@ class Kit:
     def notices(self):
         """The licences of what came from Ubuntu, and where its sources are."""
         folder = self.out / 'engine/licenses'
-        for name, title in (('libc6-dev-arm64-cross', 'glibc'), ('linux-libc-dev-arm64-cross', 'linux'),
-                            ('libgcc-15-dev-arm64-cross', 'gcc')):
+        for name, title in (('libc6-dev-arm64-cross', 'glibc'), ('linux-libc-dev-arm64-cross', 'linux')):
             deb = next(p for d in ('debs', 'deps/build-debs') for p in (LOCAL / d).glob(f'{name}_*.deb'))
             with tempfile.TemporaryDirectory() as tmp:
                 run('dpkg-deb', '-x', deb, tmp)
                 own = Path(tmp) / 'usr/share/doc' / name / 'copyright'
-                copy(own if own.exists() else next((Path(tmp) / 'usr/share/doc').rglob('copyright'), Path('/usr/share/doc/gcc-15-base/copyright')),
-                     folder / f'{title}.txt')
-        for name in ('GPL-2', 'GPL-3', 'LGPL-2.1'):
+                copy(own if own.exists() else next((Path(tmp) / 'usr/share/doc').rglob('copyright')), folder / f'{title}.txt')
+        for name in ('GPL-2', 'LGPL-2.1'):
             copy(Path('/usr/share/common-licenses') / name, folder / f'{name}.txt')
         (folder / 'SOURCES.txt').write_text('''Where the sources are
 =====================
 lib/*.o, lib/*.a, libSDL3.so.0
     this repository at the version in the file VERSION; its scripts
     toolchain/fetch-game.sh and build-sdl.sh name the rest by hash. The sources
-    of the LGPL part, the sound chip, are also here: src/apu*, and
-    local/deps/upstream/port/third_party/xboxrecomp/src/apu
-lib/*-Scrt1.o, *-crti.o, *-crtn.o, include/linux (GNU C library, LGPL 2.1 or later)
-    https://launchpad.net/ubuntu/+source/glibc/2.43-2ubuntu2
-include/linux/linux, asm, asm-generic (Linux, GPL 2 with the system call note)
+    of the parts under the LGPL are here too: the sound chip in src/apu* and
+    local/deps/upstream/port/third_party/xboxrecomp/src/apu, the names of the
+    graphics chip's registers in .../src/nv2a/nv2a_regs.h
+include/linux (GNU C library, LGPL 2.1 or later), include/linux/linux, asm,
+asm-generic (Linux, GPL 2 with the system call note)
+    These are sources themselves, a part of
+    https://launchpad.net/ubuntu/+source/glibc/2.43-2ubuntu2 and
     https://launchpad.net/ubuntu/+source/linux/7.0.0-13.13
-lib/*-crtbeginS.o, *-crtendS.o (GCC, GPL 3 with the runtime library exception)
-    https://launchpad.net/ubuntu/+source/gcc-15/15.2.0-16ubuntu1
 include/clang, ../compiler (LLVM 21.1.8)
     https://github.com/llvm/llvm-project/releases/tag/llvmorg-21.1.8
+../compiler, ../python (as MSYS2 builds them)
     https://github.com/msys2/MINGW-packages
 ''')
 
@@ -354,14 +374,7 @@ include/clang, ../compiler (LLVM 21.1.8)
             copy(REPO / file, self.out / file)
 
     def compiler(self):
-        root = CACHE / 'clang64'
-        stamp = CACHE / '.unpacked'
-        archives = [fetch(f'{MSYS}{name}-any.pkg.tar.zst') for name in COMPILER]
-        if not stamp.exists() or stamp.read_text() != str(archives):
-            shutil.rmtree(root, ignore_errors=True)
-            for archive in archives:
-                run('tar', '-xf', archive, '-C', CACHE, 'clang64')
-            stamp.write_text(str(archives))
+        root = unpacked(COMPILER, 'for-compiler')
         dest = self.out / 'compiler'
         dest.mkdir()
         for name in PROGRAMS + LIBRARIES:
@@ -376,7 +389,7 @@ include/clang, ../compiler (LLVM 21.1.8)
                 f'-L{root}/lib', '-lLLVM-21', '-Wl,--export-all-symbols')
         self.unused(root, dest, flags)
         for package_name, title in (('llvm', 'LLVM'), ('libc++', 'libcxx'), ('libunwind', 'libunwind'), ('zlib', 'zlib'),
-                                    ('zstd', 'zstd'), ('libwinpthread', 'winpthreads'), ('clang', 'clang')):
+                                    ('zstd', 'zstd'), ('libwinpthread', 'winpthreads'), ('clang', 'clang'), ('crt', 'mingw-w64')):
             for file in sorted((root / 'share/licenses' / package_name).rglob('*')):
                 if file.is_file():
                     copy(file, dest / 'licenses' / f'{title}-{file.name}')
@@ -403,15 +416,24 @@ include/clang, ../compiler (LLVM 21.1.8)
             print(f'  {library}: {len(names)} empty names')
 
     def python(self):
-        with zipfile.ZipFile(fetch(PYTHON)) as z:
-            z.extractall(self.out / 'python')
-        # Only what a build uses: no network, no database, no sound.
-        for name in ('_ssl.pyd', '_sqlite3.pyd', 'sqlite3.dll', 'libssl-3.dll', 'winsound.pyd', '_wmi.pyd', 'libtommath.dll'):
-            (self.out / 'python' / name).unlink(missing_ok=True)
-        with zipfile.ZipFile(fetch(CAPSTONE)) as z:
-            for name in z.namelist():
-                if not name.endswith(('.lib', '.a', '/')) and '/include/' not in name:
-                    z.extract(name, self.out / 'local/deps/py')
+        root = unpacked(PYTHON, 'for-python')
+        dest = self.out / 'python'
+        for name in ('python.exe',) + PYTHON_DLLS:
+            copy(root / 'bin' / name, dest / 'bin' / name)
+        library = root / 'lib/python3.14'
+        for file in sorted(library.rglob('*')):
+            inside = file.relative_to(library)
+            if file.is_file() and file.suffix == '.py' and inside.parts[0] not in PYTHON_LEFT and '__pycache__' not in inside.parts:
+                copy(file, dest / 'lib/python3.14' / inside)
+        for name in PYTHON_PARTS:
+            file = next((library / 'lib-dynload').glob(f'{name}.cp314*.pyd'))
+            copy(file, dest / 'lib/python3.14/lib-dynload' / file.name)
+        capstone = library / 'site-packages/capstone'
+        for file in sorted([*capstone.glob('*.py'), *capstone.glob('lib/*.dll')]):
+            copy(file, self.out / 'local/deps/py/capstone' / file.relative_to(capstone))
+        for name, title in (('python3.14/LICENSE', 'Python'), ('python-capstone/LICENSE.TXT', 'Capstone'), ('libffi/LICENSE', 'libffi'),
+                            ('xz/COPYING.0BSD', 'liblzma')):
+            copy(root / 'share/licenses' / name, dest / 'licenses' / f'{title}.txt')
 
     def make(self):
         print('Engine')

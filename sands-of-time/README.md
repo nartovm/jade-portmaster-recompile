@@ -92,7 +92,7 @@ If you try one, please say in an issue how it went.
    `build.bat`.
 3. After some ten minutes a folder opens. What is in it goes into `roms/ports` on the card.
 
-The archive has everything the build needs, 89 MB: the parts of the port that have
+The archive has everything the build needs, 84 MB: the parts of the port that have
 nothing to do with the disc, already built, a compiler and Python. Nothing is
 installed, nothing is downloaded, and nothing leaves your computer. **The game is not
 in it**: its code is translated and compiled on your computer, from your disc. If the
@@ -131,7 +131,7 @@ byte, on Windows and in the container on Linux. The build prints the SHA-256 sum
 of the two files in `dist/ports/sandsoftime`. For version 0.8 they are:
 
 ```
-sands.aarch64   16cb27ba2c2ee1aa8c666a59cf669e94bd37ba5e1aa5a013095b92959ca6c9e5
+sands.aarch64   2db8ddcdaf1dccb6f272002b74f9ae72867f63ff7762d1ba1c7bbfe25a4d56f7
 libSDL3.so.0    26ffa3c2c2db2166c6d1dd67416870f4eb2efba863ee8be5756b0e4c265431a0
 ```
 

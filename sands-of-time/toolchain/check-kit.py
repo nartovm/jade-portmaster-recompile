@@ -7,6 +7,10 @@
   - the translated game: four lines in a row
   - home folders and addresses of whoever made the archive
 
+And whose is the rest? Every file has to belong to somebody in OWNERS, whose
+licence lets anybody pass it on and lies in the archive. Libraries of Microsoft's
+and object files of GCC, which would ask for more than that, stop the archive.
+
 What two programs have in common because both follow the same standard is listed
 below by its SHA-256, with the reason. Anything else stops the archive."""
 import hashlib
@@ -23,29 +27,68 @@ import check
 
 COMMON = {
     '974e173a80ffc7ce': 'the table of CRC-32, in every zlib',
-    '2f634d06caff51c7': 'the same table, in Python',
     '36f2d6d695b8c1cd': 'the distances of Deflate, RFC 1951',
     'cfe575c438471c2c': 'the bits of a byte in reverse order',
-    '2c87704bf5d85f2c': 'the constants of MD5, RFC 1321',
-    '3b3ac6db7203feb2': 'the prime number of Diffie-Hellman, RFC 2409',
-    '0f96f1554fb973bf': 'the digits 0123456789ABCDEF',
     '4a2105583949a06d': 'the steps of IMA ADPCM, the sound format',
     '95ca876a844c4131': r'\Device\Harddisk0\Partition1\TDATA, a folder of every Xbox',
     'c4191d407e088da1': 'a folder of the Xbox development kit, by which rePOP knows a file of its libraries',
     '7b8dd0a117ae98d8': 'the names of the months in the C library',
     'cb5d3cebef7b3481': 'the same',
-    '5f364ad1349a92eb': "ranges of letters in Microsoft's C library, which is in Xbox and Windows programs alike",
-    '73019f94cf4ed448': 'the same',
-    'c71cc263a9ae83df': 'the same',
-    '5361594862987dd2': 'the same',
 }
+
+X = 'local/deps/upstream/port/third_party/xboxrecomp/'
+MSYS = 'compiler/licenses/'
+OWNERS = (  # the first that fits; where the licence is
+    (r'engine/licenses/|compiler/licenses/|python/licenses/|LICENSES/|LICENSE$|PROVENANCE\.md$|READ ME FIRST\.txt$|build\.bat$', ()),
+    (r'src/prepare_font\.h$', ('LICENSES/LicenseRef-DejaVu.txt',)),
+    (r'src/(test_)?apu', ('LICENSES/LGPL-2.1-or-later.txt',)),
+    (r'toolchain/(sdl-|gpu-trace\.)|local/deps/SDL3-3\.4\.18/|engine/libSDL3\.so\.0$', ('LICENSES/Zlib.txt', 'local/deps/SDL3-3.4.18/LICENSE.txt')),
+    (r'(src|toolchain|tools|portmaster|windows)/|VERSION$|engine/engine\.json$|engine/system/', ('LICENSE',)),
+    (X + r'src/(apu/|nv2a/nv2a_regs\.h)', (X + 'NOTICE', X + 'LICENSES/LGPL-2.1.txt')),
+    (X, (X + 'LICENSE', X + 'NOTICE')),
+    (r'local/deps/upstream/build/deps/(glslang|spirv-headers|spirv-tools)/', ()),        # their licences only
+    (r'local/deps/upstream/', ('local/deps/upstream/LICENSE', 'local/deps/upstream/docs/LICENSING.md')),
+    (r'engine/lib/\d+-(glslang|SPIRV)', ('local/deps/upstream/build/deps/glslang/LICENSE.txt', 'local/deps/upstream/build/deps/spirv-tools/LICENSE')),
+    (r'engine/lib/', ('LICENSE', 'engine/licenses/SOURCES.txt', X + 'LICENSES/LGPL-2.1.txt')),
+    (r'engine/include/clang/', (MSYS + 'clang-LICENSE',)),
+    (r'engine/include/linux/(linux|asm|asm-generic)/', ('engine/licenses/linux.txt', 'engine/licenses/GPL-2.txt')),
+    (r'engine/include/linux/', ('engine/licenses/glibc.txt', 'engine/licenses/LGPL-2.1.txt')),
+    (r'compiler/(guest_addr|code_ahead|localize_fp|libxml2-16|libffi-8)\.dll$', ('LICENSE', MSYS + 'mingw-w64-COPYING.MinGW-w64-runtime.txt')),
+    (r'compiler/(clang|ld\.lld|llvm-nm|llvm-strip)\.exe$|compiler/(libLLVM-21|libclang-cpp)\.dll$', (MSYS + 'LLVM-LICENSE', MSYS + 'clang-LICENSE')),
+    (r'compiler/libc\+\+\.dll$', (MSYS + 'libcxx-LICENSE',)),
+    (r'compiler/libunwind\.dll$', (MSYS + 'libunwind-LICENSE',)),
+    (r'compiler/libwinpthread-1\.dll$', (MSYS + 'winpthreads-COPYING',)),
+    (r'(compiler|python/bin)/libz-1\.dll$', (MSYS + 'zlib-LICENSE',)),
+    (r'compiler/libzstd\.dll$', (MSYS + 'zstd-LICENSE',)),
+    (r'python/bin/libffi-8\.dll$', ('python/licenses/libffi.txt',)),
+    (r'python/bin/liblzma-5\.dll$', ('python/licenses/liblzma.txt',)),
+    (r'python/', ('python/licenses/Python.txt',)),
+    (r'local/deps/py/capstone/', ('python/licenses/Capstone.txt',)),
+)
+
+
+def whose(folder, files):
+    bad = []
+    for path in files:
+        name = path.relative_to(folder).as_posix()
+        found = next((licences for pattern, licences in OWNERS if re.match(pattern, name)), None)
+        if found is None:
+            bad.append(f'{name}: whose is it?')
+        bad += [f'{name}: its licence is not here: {n}' for n in found or () if not (folder / n).is_file()]
+        data = path.read_bytes()
+        if data.startswith(b'MZ') and ('Microsoft Corporation'.encode('utf-16-le') in data or re.search(rb'(?i)\b(?:vcruntime|msvcp|vcomp)\d+[\w-]*\.dll', data)):
+            bad.append(f'{name}: a library of Microsoft, or it needs one')
+        # In a finished library or program their exceptions ask for nothing; on their own they are under the GPL.
+        if (data.startswith(b'!<arch>') or data.startswith(b'\x7fELF') and data[16] == 1) and b'GCC: (' in data:
+            bad.append(f'{name}: an object file of GCC')
+    return bad
 
 
 def main():
     folder = Path(sys.argv[1]).resolve()
     disc = ROOT / 'local/xbox-retail'
     files = sorted(p for p in folder.rglob('*') if p.is_file())
-    bad = []
+    bad = whose(folder, files)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         subprocess.run(['clang-21', '-O2', ROOT / 'toolchain/check-kit.c', '-o', tmp / 'check'], check=True)

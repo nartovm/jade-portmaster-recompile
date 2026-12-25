@@ -28,4 +28,12 @@ if(SANDS_PGO STREQUAL "generate")
     target_link_libraries(sands PRIVATE -Wl,-u,__llvm_profile_runtime
         "${LOCAL}/deps/pgo/rt/usr/lib/llvm-21/lib/clang/21/lib/linux/libclang_rt.profile-aarch64.a")
 endif()
+# Our own first instructions instead of the start files of glibc and GCC.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
+    enable_language(ASM)
+    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/start.S" PROPERTIES
+        COMPILE_OPTIONS "--target=${CMAKE_C_COMPILER_TARGET}")
+    target_sources(sands PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/start.S")
+    target_link_options(sands PRIVATE -nostartfiles)
+endif()
 set_target_properties(sands PROPERTIES BUILD_WITH_INSTALL_RPATH YES INSTALL_RPATH "$ORIGIN" LINKER_LANGUAGE CXX)

@@ -2,9 +2,10 @@
 setlocal
 title Prince of Persia: The Sands of Time for the R36S
 cd /d "%~dp0"
-if not exist "python\python.exe" goto packed
+if not exist "python\bin\python.exe" goto packed
 if not exist "engine\engine.json" goto packed
-"python\python.exe" -X utf8 "windows\build.py" %1
+set MSYSTEM=
+"python\bin\python.exe" -I -X utf8 "windows\build.py" %1
 set code=%errorlevel%
 echo.
 pause

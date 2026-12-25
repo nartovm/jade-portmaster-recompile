@@ -79,7 +79,7 @@ def python(log, *argv, cwd=ROOT):
     path.parent.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, SANDS_PREPARE_TEST='0', PYTHONDONTWRITEBYTECODE='1')
     with path.open('w', encoding='utf-8') as out:
-        code = subprocess.run([sys.executable, '-X', 'utf8', str(Path(__file__).resolve()), '--run', *map(str, argv)],
+        code = subprocess.run([sys.executable, '-I', '-B', '-X', 'utf8', str(Path(__file__).resolve()), '--run', *map(str, argv)],
                               cwd=cwd, env=env, stdout=out, stderr=subprocess.STDOUT).returncode
     if code:
         tail = path.read_text(encoding='utf-8', errors='replace').splitlines()[-15:]
