@@ -26,6 +26,7 @@ typedef struct {
     uint64_t number;
     void *query[SANDS_HID_CHECKS];
     uint16_t whose[SANDS_HID_CHECKS];   /* the object of each query */
+    uint8_t ends[SANDS_HID_CHECKS];     /* asked in the batch that ends the walls: only there is what should be hidden drawn last */
     uint32_t queries;
 } SandsHidSlot;
 
@@ -48,6 +49,15 @@ static struct {
     uint32_t map_frame[SANDS_HID_MAPS], published;
 } s_hidden = { .mode = -1 };
 
+/* The check of cull.inc: its draws' pixels, by the reason they were found to have none. */
+/* 40000 on: pieces of an object that the title would leave out (elems.inc); those behind something from 45000 on. */
+enum { SANDS_ELEM_BEHIND = 45000 };
+enum { SANDS_CULL_COUNTED = 60000, SANDS_CULL_NOTED = 61000, SANDS_CULL_NOTES = 4096 };        /* in place of an object's number; from 61000 on: draws behind something, each with its own note */
+static uint16_t s_cull_counting;            /* the draw at hand should show nothing */
+static struct { uint64_t draws, bad, pixels, most; } s_cull_counted[5];
+static char s_cull_note[SANDS_CULL_NOTES][240];
+static int s_hid_ends;
+
 static int sands_hid_on(void)
 {
     if (s_hidden.mode < 0) {
@@ -61,13 +71,35 @@ static int sands_hid_on(void)
 
 /* Executor. The objects with transparent surfaces that write their depth, for
  * sands_hid_glass: known before the depth map that shows them is. */
-uint8_t nv2a_hw_hidden_glass[SANDS_HID_OBJECTS + 1];
+uint8_t nv2a_hw_hidden_glass[SANDS_HID_OBJECTS + 1];       /* 1 glass, 2 writes depth, 4 drawn without, 8 strays from its box, 16 is in it */
+SandsHidWant nv2a_hw_hidden_want[SANDS_HID_OBJECTS + 1];
+static uint32_t s_hidden_unlit[2];       /* the check: lamps that do not reach what is seen of an object: drawn unseen, drawn seen */
+static uint32_t s_hidden_looked, s_hidden_draws, s_hidden_strays, s_hidden_all[2];
+/* The check: why the title left an object out, for the line that says it can be seen. */
+char nv2a_hw_hidden_why[SANDS_HID_OBJECTS + 1][240];
+int16_t nv2a_hw_hidden_rect[SANDS_HID_OBJECTS + 1][4];       /* and the cells of its box, one of rim on each side */
+static void sands_cull_view(uint32_t map), sands_cull_zeta(uint32_t view), sands_elem_mark(uint32_t place); /* cull.inc */
+static uint32_t s_elem_queued;
+#include "elems.h"
+extern char nv2a_hw_elem_why[SANDS_ELEMS][320];
+static int sands_cull_pane(void), sands_cull_place(int16_t cells[4], float *near);
 void nv2a_hw_hidden_mark(uint32_t param)
 {
     const uint32_t kind = param >> 16 & 15;
     if (!ng_active() || !sands_hid_on()) return;
+    if (kind == 4) { sands_cull_view(param & 0xFFFF); return; }
+    if (kind == 6) { sands_elem_mark(param & 0xFFFF); return; }
+    if (s_hidden_looked) {                                  /* the draws of the object that was asked about are over */
+        if (s_hidden_draws) {
+            __atomic_fetch_or(&nv2a_hw_hidden_glass[s_hidden_looked], s_hidden_strays ? 8 : 16, __ATOMIC_RELAXED);
+            s_hidden_all[s_hidden_strays != 0]++;
+        }
+        __atomic_store_n(&nv2a_hw_hidden_want[s_hidden_looked].asked, 0, __ATOMIC_RELEASE);
+        s_hidden_looked = 0;
+    }
+    if (kind == 5 && (param & 0xFFFF) && (param & 0xFFFF) <= SANDS_HID_OBJECTS) { s_hidden_looked = param & 0xFFFF; s_hidden_draws = s_hidden_strays = 0; }
     s_hidden.checking = kind == 1 ? param & 0xFFFF : 0;
-    s_hidden.owner = kind == 1 || kind == 3 ? param & 0xFFFF : 0;
+    s_hidden.owner = kind == 1 || kind == 3 || kind == 5 ? param & 0xFFFF : 0;
     if (kind) return;
     s_hidden.frame = 0;
     for (uint32_t i = s_ng.queued_count; i-- > 0;) {
@@ -80,6 +112,7 @@ void nv2a_hw_hidden_mark(uint32_t param)
             s_hidden.frame = 0x10000 | (param & 0xFFFF);
             s_hidden.draw = i;
             s_hidden.depth = d->depth;
+            sands_cull_zeta(param & 0xFFFF);
         }
         return;
     }
@@ -87,10 +120,39 @@ void nv2a_hw_hidden_mark(uint32_t param)
 static void sands_hid_queued(void)
 {
     NgDraw *d = &s_ng.queued[s_ng.queued_count - 1];
+    s_elem_queued++;
     if (s_hidden.checking && !(d->key.depth & 1)) s_hidden.checking = 0;   /* its last mark found no room */
     d->sands_hid = s_hidden.checking;
+    if (d->sands_hid >= SANDS_ELEM_BEHIND && d->sands_hid < 50000) s_cull_counted[0].draws = 1;
+    if (s_hidden.checking && s_hidden.checking <= SANDS_HID_OBJECTS) {     /* the check: does it stay in the box the title gives it */
+        static uint8_t told[SANDS_HID_OBJECTS + 1];
+        static uint32_t in, out, unknown;
+        const int16_t *r = nv2a_hw_hidden_rect[s_hidden.checking];
+        int16_t c[4];
+        float near;
+        if (!sands_cull_place(c, &near)) unknown++;
+        else if (c[0] > c[2] || c[1] > c[3] || (c[0] >= r[0] && c[1] >= r[1] && c[2] <= r[2] && c[3] <= r[3])) in++;
+        else if (out++, told[s_hidden.checking] < 2 && ++told[s_hidden.checking])
+            fprintf(stderr, "[HID] object %u is drawn at %d %d %d %d near %.2f, its box is at %d %d %d %d; draws so far: %u inside, %u outside, %u without a place; %s\n",
+                    s_hidden.checking, c[0], c[1], c[2], c[3], near, r[0], r[1], r[2], r[3], in, out, unknown, nv2a_hw_hidden_why[s_hidden.checking]);
+    }
+    if (s_cull_counting) { d->sands_hid = s_cull_counting; s_cull_counting = 0; s_cull_counted[0].draws = 1; }
+    if (s_hidden.owner && s_hidden.owner <= SANDS_HID_OBJECTS && d->depth) {       /* does the object write depth at all */
+        uint8_t *seen = &nv2a_hw_hidden_glass[s_hidden.owner], bit = d->key.write && d->key.depth & 1 ? 2 : 4;
+        if (!(__atomic_load_n(seen, __ATOMIC_RELAXED) & bit)) __atomic_fetch_or(seen, bit, __ATOMIC_RELAXED);
+    }
+    if (s_hidden_looked) {
+        const SandsHidWant *w = &nv2a_hw_hidden_want[s_hidden_looked];
+        int16_t c[4];
+        float near;
+        if (d->depth && sands_cull_place(c, &near) && c[0] <= c[2] && c[1] <= c[3]) {     /* the box of its corners is wide: a cell more, half a size nearer */
+            s_hidden_draws++;
+            s_hidden_strays += c[0] < w->cell[0] - 1 || c[1] < w->cell[1] - 1 || c[2] > w->cell[2] + 1 || c[3] > w->cell[3] + 1 || near < 0.98f * w->near - 0.5f * w->size - 0.1f;
+        }
+    }
     if (d->key.blend && d->key.write && d->depth) {
-        if (s_hidden.owner && s_hidden.owner <= SANDS_HID_OBJECTS) __atomic_store_n(&nv2a_hw_hidden_glass[s_hidden.owner], 1, __ATOMIC_RELAXED);
+        if (sands_cull_pane()) return;                  /* known by its own place on the screen */
+        if (s_hidden.owner && s_hidden.owner <= SANDS_HID_OBJECTS) __atomic_fetch_or(&nv2a_hw_hidden_glass[s_hidden.owner], 1, __ATOMIC_RELAXED);
         else s_hidden.unowned++;
     }
 }
@@ -134,6 +196,23 @@ static SandsHidSlot *sands_hid_slot(void)
     }
     s_hidden.full++;
     return NULL;
+}
+
+/* The check of cull.inc again: what should be behind something is drawn after
+ * all that may be before it, or it would be counted where it is drawn over later. */
+static void sands_cull_last(const NgBatch *B, const SandsBrief *v, uint16_t *order)
+{
+    static uint16_t moved[NG_DRAW_QUEUE];
+    uint32_t at = 0, kept = 0, n = 0;
+    if (!B->hid_frame || !s_cull_counted[0].draws) return;
+    while (at < B->queued_count && order[at] != B->hid_draw) at++;
+    if (at == B->queued_count) return;
+    for (uint32_t i = 0; i <= at; i++) {
+        const uint16_t d = order[i];
+        if (d != B->hid_draw && (B->queued[d].sands_hid >= SANDS_CULL_NOTED || (B->queued[d].sands_hid >= SANDS_ELEM_BEHIND && B->queued[d].sands_hid < 50000)) && v[d].color == v[B->hid_draw].color && v[d].depth == v[B->hid_draw].depth) moved[n++] = d;
+        else order[kept++] = d;
+    }
+    memcpy(order + kept, moved, n * sizeof *order);
 }
 
 /* Whether the pass that starts at order[oi] ends with the marked scene's depth. */
@@ -193,11 +272,24 @@ static void sands_hid_collect(void)
         SDL_ReleaseGPUFence(s_ng.device, s->fence);
         s->fence = NULL;
         for (uint32_t i = 0; i < s->queries; i++)
-            if (s_ng_visibility.api->read(s_ng.device, s->query[i], &pixels) && pixels) {
+            if (s_ng_visibility.api->read(s_ng.device, s->query[i], &pixels)) {
+                if (s->whose[i] > SANDS_CULL_COUNTED) {
+                    const int noted = s->whose[i] >= SANDS_CULL_NOTED;
+                    __typeof__(&s_cull_counted[0]) c = &s_cull_counted[!noted ? s->whose[i] - SANDS_CULL_COUNTED : s->ends[i] ? 2 : 4];
+                    static int notes;
+                    if (noted && pixels && s->ends[i] && notes < 40 && ++notes)
+                        fprintf(stderr, "[HID] draw behind something: %llu pixels can be seen; %s\n", (unsigned long long)pixels, s_cull_note[s->whose[i] - SANDS_CULL_NOTED]);
+                    c->draws++; c->bad += pixels != 0; c->pixels += pixels; if (pixels > c->most) c->most = pixels;
+                    continue;
+                }
+                if (s->whose[i] >= SANDS_ELEM_BEHIND && s->whose[i] < 50000 && !s->ends[i]) continue;
+                if (s->whose[i] >= 20000 && s->whose[i] < 30000) { s_hidden_unlit[pixels != 0]++; continue; }
+                if (!pixels) continue;
                 static uint8_t told[65536];
                 lost += pixels;
-                if (told[s->whose[i]]++ == 0)
-                    fprintf(stderr, "[HID] object %u: %llu pixels can be seen\n", s->whose[i], (unsigned long long)pixels);
+                if (told[s->whose[i]] < 3 && ++told[s->whose[i]])
+                    fprintf(stderr, "[HID] object %u: %llu pixels can be seen; %s\n", s->whose[i], (unsigned long long)pixels,
+                            s->whose[i] <= SANDS_HID_OBJECTS ? nv2a_hw_hidden_why[s->whose[i]] : s->whose[i] >= 40000 && s->whose[i] < 50000 ? nv2a_hw_elem_why[(s->whose[i] - 40000) % 5000 % SANDS_ELEMS] : "");
             }
         if (s->queries) { s_hidden.checked++; s_hidden.lost += lost; s_hidden.lost_frames += lost != 0; }
         if (s->frame && s->number > newest) {
@@ -218,8 +310,8 @@ static void sands_hid_collect(void)
 static void sands_hid_check_begin(const NgBatch *B)
 {
     sands_hid_collect();
-    s_hidden.check = NULL; s_hidden.open = 0;
-    if (s_hidden.mode != 2 || s_ng_visibility.enabled || B->vis_event_count || !sands_hid_ready()) return;
+    s_hidden.check = NULL; s_hidden.open = 0; s_hid_ends = B->hid_frame != 0;
+    if (s_hidden.mode != 2 || !sands_hid_ready()) return;
     for (uint32_t i = 0; i < B->queued_count; i++) {
         SandsHidSlot *s;
         if (!B->queued[i].sands_hid) continue;
@@ -239,7 +331,7 @@ static void sands_hid_check_draw(uint16_t object)
     if (s_hidden.open) s_ng_visibility.api->end(s_ng.cmd, s->query[s->queries++]);
     s_hidden.open = 0;
     if (!object || s->queries == SANDS_HID_CHECKS) return;
-    s->whose[s->queries] = object;
+    s->whose[s->queries] = object; s->ends[s->queries] = (uint8_t)s_hid_ends;
     s_ng_visibility.api->begin(s_ng.cmd, s->query[s->queries]);
     s_hidden.open = object;
 }

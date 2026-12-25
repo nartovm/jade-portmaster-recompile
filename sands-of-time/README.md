@@ -1,5 +1,7 @@
 # Prince of Persia: The Sands of Time on the R36S
 
+**Version 0.8**
+
 The Xbox game of 2003 as a PortMaster port, built by you from your own disc. It
 runs at the Xbox's own 640×480 with full glow and shadows, in English and the
 other languages of the disc.
@@ -9,29 +11,69 @@ other languages of the disc.
 | Title screen, main menu | 59 |
 | A small room | 58 |
 | Three larger rooms, one of them with a fight | 42 to 45 |
-| The heaviest rooms: the reservoir, a fight in the library | 26 to 36 |
+| The heaviest rooms: the reservoir, a fight in the library | 28 to 38 |
 | After an hour of play, the console at 80 °C and more | about a fifth lower |
 
 The Xbox game counts time in steps of 1/30 s. Here every step is as long as the
 frame really took, so the game runs at the right speed at any frame rate. The
-numbers come from a console with a small heat sink on its chip.
+numbers come from a console with [a small heat sink](#the-heat-sink) on its chip;
+without one expect less.
 
 *По-русски: [README.ru.md](README.ru.md)*
 
 ## What you need
 
-- **The image of your own disc**, the American Xbox release (NTSC-U): one `.iso`
-  of 7 825 162 240 bytes, or a `.zip` with it. The scripts check the game's
-  executable and stop at any other edition. How to read a disc into an image
-  depends on your drive; this project does not help with that.
-- **An R36S** with [Arch R 3.2.0](https://github.com/archr-linux/Arch-R/releases/tag/v3.2.0),
-  which has PortMaster. It is the only system the port has been tried on: it
-  needs Vulkan and Wayland.
-- **A Linux PC** (x86-64) with Ubuntu 26.04 or something very close to it.
-  11 GB of disk space besides the image. It uses as many cores as there are
-  1.5 GB pieces of memory.
+### The disc
+
+The image of **your own disc**, the American Xbox release (NTSC-U): one `.iso` of
+7 825 162 240 bytes, or a `.zip` with it. It has to be the whole disc: smaller
+images that some tools make, with the empty parts cut out, are refused. So are
+the European and Japanese releases and the versions for other systems, because
+the changes are made for this one executable. The scripts check it and stop
+before they write anything. How to read a disc into an image depends on your
+drive; this project does not help with that.
+
+### The computer that builds
+
+| System | |
+|---|---|
+| Ubuntu 26.04, x86-64 | works, with `build.sh` or in a container |
+| Any other Linux, x86-64 | works in a container, with `build-docker.sh`. Tried with Docker; Podman should do |
+| Windows 10 and 11 | not by itself. WSL 2 with Ubuntu 26.04 inside, or with Docker, should do; nobody has tried yet |
+| macOS | no |
+| Any computer with an ARM processor | no: the shader compiler the build downloads is made for x86-64 only |
+
+16 GB of disk space besides the image, and memory: the build uses as many cores
+as there are 1.5 GB pieces of it. It downloads about 2 GB.
+
+### The console
+
+| Console and system | |
+|---|---|
+| R36S (RK3326, 1 GB) with [Arch R 3.2.0](https://github.com/archr-linux/Arch-R/releases/tag/v3.2.0), the image for original consoles | **works**: this is what the port was made on |
+| The same with a later Arch R | not tried. The parts it needs should still be there |
+| Arch R before 3.2.0 | no: its Mali driver has no Vulkan yet |
+| Arch R with the GPU driver set to *Panfrost* | not tried and not expected to work. Leave *Settings → System → GPU driver* at *libmali*, as it comes |
+| ArkOS | no: it is built on Ubuntu 19.10, whose C library is too old. The port needs glibc 2.38 |
+| dArkOS, ROCKNIX, muOS, Knulli and others | not tried. The port needs all of the list below |
+| Clones of the R36S and other consoles | not tried. Those with another chip need other system libraries than the build takes |
+
+What the port needs from a system, if you want to try another one:
+
+- Vulkan from Arm's own driver for the Mali-G31, version g29p1 in Arch R 3.2.0
+- a Wayland desktop: the launcher asks SDL for nothing else
+- glibc 2.38 or newer, and PulseAudio or something that speaks its language
+- PortMaster, two sticks, a 640×480 screen, 1 GB of memory
 
 ## Build it
+
+Anywhere with Docker or Podman:
+
+```sh
+./build-docker.sh "/path/to/your disc.iso"
+```
+
+Or on Ubuntu 26.04 without a container:
 
 ```sh
 sudo apt-get install clang-21 lld llvm-21-dev pkgconf e2fsprogs curl unzip \
@@ -39,12 +81,26 @@ sudo apt-get install clang-21 lld llvm-21-dev pkgconf e2fsprogs curl unzip \
 ./build.sh "/path/to/your disc.iso"
 ```
 
-It takes about four minutes on 14 cores, plus the download of Arch R's image,
-1.6 GB: the game is linked against the libraries of the system it will run on. If
-you already have that image, name it as the second argument.
+It takes about five minutes on 14 cores, plus the downloads. The largest is Arch R's
+image, 1.6 GB: the game is linked against the libraries of the system it will run
+on. If you already have that image, name it as the second argument.
 
-`build.sh` goes through eight steps and says which one it is at. If one fails, run
-it again: finished steps are not repeated. Everything stays in this folder.
+The build goes through eight steps and says which one it is at. If one fails, run
+it again: finished steps are not repeated. Everything stays in this folder; nothing
+is installed on the computer.
+
+**Is it the same program?** Everything the build downloads is checked by hash or
+comes from Ubuntu's archive as it was on 25 December 2026, so in the container
+everybody gets the same program from the same disc. These are the SHA-256 sums of
+the two files in `dist/ports/sandsoftime` for version 0.8:
+
+```
+sands.aarch64   178923e7be5fec4ab0a3dddf390978ce1a3362eb0e9c197ed3ccfc77434a8b5d
+libSDL3.so.0    26ffa3c2c2db2166c6d1dd67416870f4eb2efba863ee8be5756b0e4c265431a0
+```
+
+Without a container the sums were the same on Ubuntu 26.04 with Clang 21.1.8. With
+another version of the compiler they will differ, and the port can still be right.
 
 The result is in `dist/`:
 
@@ -89,7 +145,7 @@ and settings are in `sandsoftime/conf`, and an update leaves them alone.
 | R2 | run along a wall, block |
 | L2 | turn time back |
 | L1, R1 | the wide view, the Prince's own view |
-| L3 + R3 | show or hide the frame counter; held for a second, the port's settings over the game |
+| L3 + R3 | show or hide the frame counter |
 | A + X | leave a film or a scene, also one you have not seen yet |
 | Select + Start for a second | leave the game |
 
@@ -133,8 +189,9 @@ in use, in half precision where that is safe.
 
 **Drawing.** Vertices go to the GPU in the game's own packed formats. Passes are
 ordered so that the small Mali-G31 does not load and store the picture more often
-than needed, and the last one is drawn straight onto the screen. Objects that
-stand behind a wall are left out. Unchanged geometry is noticed by watching the
+than needed, and the last one is drawn straight onto the screen. What stands
+behind a wall, lies off the screen or shows only its back is left out before the game
+spends time on it. Unchanged geometry is noticed by watching the
 memory pages, not by reading them.
 
 **Memory of the GPU.** The Mali driver sets 1 GB of addresses aside for its
@@ -184,16 +241,41 @@ does not cut speech.
 `bash toolchain/test.sh` runs the tests. Some of them use the translated game, so
 build it first.
 
-## What to expect
+## The heat sink
 
-- It is not a steady 60 frames a second. After 10 to 20 seconds of play the console
-  is at 82 °C and slows its processor from 1416 to about 850–1000 MHz. A heat sink
-  helps more than any setting.
+The numbers on this page come from a console with a very small heat sink glued onto
+the processor. It was put on in the middle of the work, so there are numbers from
+the same room before and after:
+
+| The same room, the same settings | Bare chip | With the heat sink |
+|---|---|---|
+| From 60 to 80 °C | 20 s | 69 s |
+| 85 °C, where the system slows the chip hard | after 30 s | not reached in 95 s |
+| The slowest the processor got | 600 MHz after 50 s | 1008 MHz |
+| Frames a second, light settings | 24 to 25 | 27 to 32 |
+| The longest pause when the camera turns | 0.49 s | 0.25 s |
+
+So 12 to 27 % more frames, for a part that costs next to nothing. No setting gives
+as much. It also means that a console without one will be slower than the table at
+the top, most of all after the first minute.
+
+Opening the console and gluing something onto its chip is at your own risk. Keep the
+metal away from the parts around the chip, and make sure the case still closes
+without pressing on it.
+
+## Limits
+
+- It is not a steady 60 frames a second. Even with the heat sink the console gets to
+  82 °C and more after a while and slows its processor from 1416 to about 1000 MHz.
 - All 30 maps of the game's own level list load and run. The whole story has not
   been played through on the console yet.
-- Only the R36S with the RK3326 chip has been tried. Clones with other chips need
-  their own system image and libraries.
+- A room you enter for the first time can stop the picture for a moment, until its
+  shaders are compiled.
+- One disc, one console, one system: see [What you need](#what-you-need).
 - With the screen off the game stands still, and goes on when you turn it on again.
+- This is version 0.8, not 1.0. If something breaks, `log.txt` and `conf/logs` in
+  `ports/sandsoftime` say what; please leave saved games and the built program out of
+  a report.
 
 ## Credits
 

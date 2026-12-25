@@ -11,6 +11,7 @@
  *
  * SANDS_MESH=0 writes every mesh out. */
 #include "mesh.h"
+extern void sands_elem_points(uint32_t points, uint32_t lo, uint32_t count);       /* elems.inc */
 #define VAR(va) (*(uint32_t *)sands_hook_ptr((uint32_t)(va)))
 #define ARG(n) VAR(g_esp + 4u * (n))
 #define PUSH(v) (g_esp -= 4, VAR(g_esp) = (uint32_t)(v))
@@ -93,6 +94,7 @@ void sub_000D1700(void)
 #define ARRAY(va) ((va) ? (const uint8_t *)sands_hook_ptr(va) : NULL)
     sands_mesh_take(draw, m, ARRAY(positions), ARRAY(normals), ARRAY(colours), ARRAY(uv));
 #undef ARRAY
+    sands_elem_points(positions, m->lo, m->count);
     draw->mask = mask;
     draw->alpha = alpha;
     draw->plain = (VAR(scratch + 4) | alpha) ^ mask;
@@ -139,6 +141,7 @@ void sub_000CFF00(void)
     if (!(to = sands_records_take(&g_sands_records, SANDS_MESH_PRIM, sands_mesh_words(m, 1, 0), &g_sands_flips_done, &token))) { sub_000CFF00_gen(); return; }
     draw = (SandsMeshDraw *)to;
     sands_mesh_take(draw, m, (const uint8_t *)sands_hook_ptr(positions), (const uint8_t *)sands_hook_ptr(normals), NULL, NULL);
+    sands_elem_points(positions, m->lo, m->count);
     draw->mask = draw->alpha = draw->plain = 0;
     d3d_draw(NV097_RESOT_DIRECT_UP, token);
     g_eax = 0;

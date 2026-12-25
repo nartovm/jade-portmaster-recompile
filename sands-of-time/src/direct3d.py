@@ -156,6 +156,7 @@ static void program_changed(void) { s_kept = NULL; s_prog_gen = ++s_prog_fresh; 
     s_prog_gen = 0x80000000u | p->id;
 }
 SandsProgram *nv2a_vsh_kept(void) { return s_prog_gen >> 31 ? s_kept : NULL; }
+const uint32_t (*nv2a_vsh_running(uint32_t *most))[4] { *most = NV2A_VSH_SLOTS - s_start_slot; return (const uint32_t (*)[4])&s_program[s_start_slot]; }
 void nv2a_vsh_set_cxt_write(uint32_t enable)''')
     text = change(text, 'uint32_t nv2a_vsh_pack_gpu(const uint32_t **words, const uint8_t **inputs, uint32_t *ninputs)\n{\n',
                   '''uint32_t nv2a_vsh_pack_gpu(const uint32_t **words, const uint8_t **inputs, uint32_t *ninputs)
@@ -179,7 +180,7 @@ void nv2a_vsh_set_cxt_write(uint32_t enable)''')
     *words = &s_gpu_words[0][0]; *inputs = s_gpu_inputs; *ninputs = s_gpu_ninputs;
     return s_gpu_count;
 ''')
-    return text
+    return text.rstrip('\n') + '\n#include "vsh_place.inc"\n'
 
 
 def interface(text):
@@ -188,6 +189,9 @@ def interface(text):
 #include "kept.h"
 void nv2a_vsh_use(SandsProgram *program);               /* Sands: loads it and starts at its beginning */
 SandsProgram *nv2a_vsh_kept(void);                      /* the one that would run now, NULL if its words came one by one */
+const uint32_t (*nv2a_vsh_running(uint32_t *most))[4];  /* its words, up to the last instruction; no more than `most` */
+int nv2a_vsh_place(const float in[NV2A_VSH_INPUTS][4], float pos[4]);   /* only the position (vsh_place.inc) */
+uint32_t nv2a_vsh_place_inputs(void);                   /* what it depends on, a bit for each input */
 ''')
 
 

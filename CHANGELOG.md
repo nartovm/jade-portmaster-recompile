@@ -1,0 +1,20 @@
+# Changes
+
+## 0.8 — 25 December 2026
+
+The first public version. Only *The Sands of Time* can be built; *Warrior Within*
+and *The Two Thrones* have a folder each and nothing in it yet.
+
+- One command from the image of your own Xbox disc to a PortMaster port, on
+  Ubuntu 26.04 or in a container on any other Linux.
+- 640×480 with full glow and shadows, 28 to 59 frames a second depending on the
+  room, on an R36S with Arch R 3.2.0 and a small heat sink.
+- Objects behind walls, off the screen or turned away are left out before the game
+  spends time on them. An effect that fills a hall, or an object whose box in
+  the game's data is wrong, no longer fools the search.
+- Letters and button pictures at twice the size, redrawn on the console from the
+  disc's own.
+- Films play at their full speed, and A + X leaves any of them.
+- *Port Settings* in the game's own menu has everything about the picture. The
+  second page of the same settings, over the game, is gone; L3 + R3 only shows the
+  frame counter.

@@ -285,4 +285,29 @@ static inline int sands_track_equal(SandsTrack *t, SandsBlock *b, uint32_t va, c
     b->last = t->tick;
     return 1;
 }
+
+/* The same without a copy: 1, nothing was stored there since the last call
+ * for this block. Otherwise the caller works out anew what it takes from the
+ * bytes, after this call: what is stored from now on is noticed. */
+static inline int sands_track_still(SandsTrack *t, SandsBlock *b, uint32_t va, uint32_t bytes)
+{
+    const uint32_t at = va - t->base, last = b->last;
+    uint32_t page, end, p;
+    if (++t->tick == 0) t->tick = 1;
+    b->last = 0;
+    if (!t->view[0] || at >= SANDS_TRACK_BYTES || bytes > SANDS_TRACK_BYTES - at || !bytes) return 0;
+    page = at >> SANDS_TRACK_SHIFT;
+    end = (at + bytes - 1) >> SANDS_TRACK_SHIFT;
+    for (p = page; last && p <= end && SANDS_TRACK_LOAD(&t->closed[p]) && (int32_t)(t->since[p] - last) <= 0; p++) ;
+    if (last && p > end) { b->last = last; return 1; }
+    if (b->calm >= SANDS_TRACK_CALM)
+        for (p = page; p <= end; p++) {
+            const uint32_t first = p;
+            while (p <= end && !SANDS_TRACK_LOAD(&t->closed[p]) && (int32_t)(t->frame - t->ready[p]) >= 0) p++;
+            if (p > first) sands_track_shut(t, first, p - first);
+        }
+    else b->calm++;
+    b->last = t->tick;
+    return 0;
+}
 #endif

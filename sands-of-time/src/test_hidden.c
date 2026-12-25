@@ -60,6 +60,8 @@ static void gpu(const SandsHidCamera *c, float *cell)
 }
 
 static int wrong, left_out, asked, views;
+static int every = 2;                  /* pixels looked at: each second one */
+static int sky = -1, sky_drawn;        /* what its draws were seen to do: 2 write depth, 4 only colour */
 static uint32_t shown[SANDS_HID_FRAMES];
 static float picture[SANDS_HID_FRAMES][SANDS_HID_CELLS];
 
@@ -75,16 +77,18 @@ static void frame(const SandsHidCamera *c, int late, int exact)
         sands_hid_object(&h, ADDRESS(k), world[k].box, turn);
     }
     sands_hid_gone(&h);
+    for (int k = 0; k < nworld; k++) drawn[*sands_hid_place(&h, ADDRESS(k))] |= 16;      /* seen where their boxes are */
     sands_hid_glass(&h, drawn);
     sands_hid_move(&h);
     if (glass >= 0) drawn[*sands_hid_place(&h, ADDRESS(glass))] = 1;
+    if (sky >= 0) drawn[*sands_hid_place(&h, ADDRESS(sky))] |= sky_drawn;
     for (int k = 0; k < nworld; k++) { gone[k] = (uint8_t)sands_hid_test(&h, ADDRESS(k)); left_out += gone[k]; asked++; }
     gpu(c, picture[h.frame % SANDS_HID_FRAMES]);
     shown[h.frame % SANDS_HID_FRAMES] = h.frame;
     views++;
     if (!exact) return;
-    for (int y = 0; y < 480; y += 2)
-        for (int x = 0; x < 640; x += 2) {
+    for (int y = 0; y < 480; y += every)
+        for (int x = 0; x < 640; x += every) {
             float d;
             int k = trace(c, x + 0.5f, y + 0.5f, &d, glass);
             if (k >= 0 && gone[k]) wrong++;
@@ -127,10 +131,70 @@ static int rows(void)
     return 0;
 }
 
+/* Clouds of particles: every corner that sub_00302630 would build lies in the
+ * cloud's box, and a box found beyond the screen has no point on it. */
+static float some(float least, float most) { return least + (most - least) * (float)(rand() % 100001) * 1e-5f; }
+static int grains(void)
+{
+    int out = 0, wrongly = 0, beyond = 0, off = 0;
+    double loose = 0;
+    srand(11);
+    for (int i = 0; i < 30000; i++) {
+        static uint8_t grain[40 * 0x30];
+        const int n = 1 + rand() % 40;
+        const SandsHidCamera c = look(some(-20, 20), some(-20, 20), some(0, 5), some(0, 6.28f), some(-1.2f, 1.2f));
+        const float scale = some(0.3f, 2), fixed = i % 5 ? 0 : some(0, 1), swell = some(-1, 3), at[3] = {some(-40, 40), some(-40, 40), some(-10, 10)};
+        float box[6], lo[3] = {INFINITY, INFINITY, INFINITY}, hi[3] = {-INFINITY, -INFINITY, -INFINITY}, rowx[3], rowy[3];
+        for (int k = 0; k < 3; k++) { rowx[k] = scale * c.axis[0][k]; rowy[k] = scale * c.axis[2][k]; }
+        for (int g = 0; g < n; g++) {
+            float v[12], q = 0;
+            const uint32_t flags = (uint32_t)rand() % 4 | (rand() % 4 ? 0 : 8);
+            memcpy(v, &flags, 4);
+            for (int k = 1; k < 4; k++) v[k] = at[k - 1] + some(-3, 3);
+            for (int k = 4; k < 8; k++) { v[k] = some(-1, 1); q += v[k] * v[k]; }
+            for (int k = 4; k < 8; k++) v[k] /= sqrtf(q);
+            v[8] = some(0.01f, 5); v[9] = some(0, 1) / v[8]; v[10] = some(0, 2); v[11] = some(0, 2);
+            memcpy(grain + g * 0x30, v, sizeof v);
+        }
+        sands_hid_cloud(box, grain, (uint32_t)n, 1.01f * fmaxf(1, scale), fixed, swell);
+        for (int g = 0; g < n; g++) {
+            float v[12], A[3], B[3], grow = 1;
+            uint32_t flags;
+            memcpy(v, grain + g * 0x30, sizeof v); memcpy(&flags, v, 4);
+            const float t = v[9] * v[8], turn = some(0, 6.2832f);
+            const int kind = rand() % 4;
+            grow = kind == 0 ? 1 : flags & 1 ? 1 - t : flags & 2 ? kind == 1 ? t : (1 - t) * swell + 1 : 1;
+            for (int k = 0; k < 3; k++) { A[k] = rowx[k] * (fixed ? fixed : v[10] * grow); B[k] = rowy[k] * (fixed ? fixed : v[11] * grow); }
+            for (int k = 0; k < 3; k++) { const float a = A[k] * cosf(turn) + B[k] * sinf(turn), b = B[k] * cosf(turn) - A[k] * sinf(turn); A[k] = a; B[k] = b; }
+            if (flags & 8) {
+                const float x = v[4], y = v[5], z = v[6], w = v[7];
+                const float X[3] = {1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w)}, Y[3] = {2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w)};
+                for (int k = 0; k < 3; k++) { A[k] = X[k] * v[10]; B[k] = Y[k] * v[11]; }
+            }
+            for (int s = 0; s < 4; s++) {
+                float p[3], e[3], r = 0, d = 0, f = 0;
+                int in = 1;
+                for (int k = 0; k < 3; k++) {
+                    p[k] = v[1 + k] + (s & 1 ? A[k] : -A[k]) + (s & 2 ? B[k] : -B[k]);
+                    in &= p[k] >= box[k] && p[k] <= box[k + 3];
+                    lo[k] = fminf(lo[k], p[k]); hi[k] = fmaxf(hi[k], p[k]);
+                    e[k] = p[k] - c.eye[k]; r += e[k] * c.axis[0][k]; d += e[k] * c.axis[1][k]; f += e[k] * c.axis[2][k];
+                }
+                out += !in;
+                if (f > 0 && fabsf(c.cx + c.f * r / f - 320) < 320 && fabsf(c.cy + c.f * d / f - 240) < 240 && sands_hid_beyond(&c, box)) wrongly++;
+            }
+        }
+        for (int k = 0; k < 3; k++) loose += (box[k + 3] - box[k]) / (hi[k] - lo[k]) / 3;
+        off += sands_hid_beyond(&c, (float[6]){lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]}); beyond += sands_hid_beyond(&c, box);
+    }
+    printf("clouds: 30000, %d corners out of their box, %d seen though beyond; %d of %d beyond found, boxes %.2f times as long\n", out, wrongly, beyond, off, loose / 30000);
+    return out || wrongly || beyond < off * 4 / 5;
+}
+
 int main(void)
 {
     SandsHidCamera c;
-    int before, bad = rows();
+    int before, bad = rows() | grains();
     memset(&h, 0, sizeof h);
     add(-50, -50, -1, 100, 50, 0);             /* 0: the floor */
     add(20, -30, 0, 21, 2, 8);                 /* 1: a wall with a gap to its left */
@@ -218,6 +282,53 @@ int main(void)
         for (int i = 0; i < 20; i++) { c = look(0, i * 0.2f, 3, 0, -0.1f); frame(&c, 3, 1); }
         printf("waterfall: %d of %d left out, %d wrong pixels\n", left_out, asked, wrong - before);
         if (left_out < 100 || h.forgotten == cleaned) bad = 1;
+        glass = -1; nworld = keep;
+        for (int i = 0; i < 3; i++) frame(&c, 3, 0);
+    }
+    /* A quick run past the edges of walls, every pixel looked at: what an edge has uncovered since the map is no wall. */
+    {
+        const int keep = nworld;
+        scene++;
+        add(9, 3, 0, 10, 4.5f, 8);
+        for (int i = 0; i < 24; i++) add(40 + i % 4 * 5, -20 + i * 1.7f, 0.1f + i % 3 * 1.5f, 40.6f + i % 4 * 5, -19.5f + i * 1.7f, 0.7f + i % 3 * 1.5f);
+        before = wrong; left_out = asked = 0; every = 1;
+        for (int i = 0; i < 60; i++) { c = look(i * 0.12f, -6 + i * 0.21f, 3, -0.3f + i * 0.012f, -0.04f); frame(&c, 4, i > 6); }
+        printf("quick: %d of %d left out, %d wrong pixels\n", left_out, asked, wrong - before);
+        if (left_out < 100) bad = 1;
+        every = 2; nworld = keep;
+        for (int i = 0; i < 3; i++) frame(&c, 3, 0);
+    }
+    /* A dome around the world that turns all the time. Written to the depth it could have hidden anything;
+     * drawn in colour only it hides nothing, and no cell is lost to it. */
+    for (int kind = 2; kind <= 6; kind += 2) {
+        const int keep = nworld;
+        scene++;
+        add(-700, -700, -700, 700, 700, 700);
+        sky = keep; sky_drawn = kind;
+        c = look(0, 0, 3, 0, -0.1f);
+        for (int i = 0; i < 24; i++) { world[keep].box[2] = -700 + (i & 1) * 2.0f; frame(&c, 3, i > 12); }
+        before = wrong; left_out = asked = 0;
+        for (int i = 0; i < 20; i++) { world[keep].box[2] = -700 + (i & 1) * 2.0f; c = look(0, i * 0.2f, 3, 0, -0.1f); frame(&c, 3, 1); }
+        printf("sky, %s: %d of %d left out, %d wrong pixels\n", kind == 4 ? "colour only" : kind == 2 ? "with depth" : "both", left_out, asked, wrong - before);
+        if (kind == 4 ? left_out < 100 : left_out > 30) bad = 1;       /* a few are beyond the edges */
+        sky = -1; nworld = keep;
+        for (int i = 0; i < 3; i++) frame(&c, 3, 0);
+    }
+    /* Water on the whole floor, waving, and a banner on ropes across the hall:
+     * their boxes reach as far as the wall and beyond, but the wall is in neither. */
+    {
+        const int keep = nworld;
+        scene++;
+        add(2, -30, 0, 60, 30, 0.3f);
+        add(12, -30, 6.5f, 40, 30, 7);
+        for (int i = 0; i < 8; i++) add(27, -24 + i * 3.0f, 2.5f, 28, -23 + i * 3.0f, 4);
+        glass = keep;
+        c = look(0, 0, 3, 0, -0.1f);
+        for (int i = 0; i < 24; i++) { world[keep + 1].box[2] = 6.5f + (i & 1) * 0.05f; frame(&c, 3, i > 12); }
+        before = wrong; left_out = asked = 0;
+        for (int i = 0; i < 20; i++) { world[keep + 1].box[2] = 6.5f + (i & 1) * 0.05f; c = look(0, i * 0.2f, 3, 0, -0.1f); frame(&c, 3, 1); }
+        printf("water: %d of %d left out, %d wrong pixels\n", left_out, asked, wrong - before);
+        if (left_out < 150) bad = 1;
         glass = -1; nworld = keep;
         for (int i = 0; i < 3; i++) frame(&c, 3, 0);
     }

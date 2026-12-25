@@ -47,16 +47,14 @@ static uint64_t sands_step_least(void)
 
 /* The step of this frame, us: the time since the last one, but not less than
  * the least. `now` is the title's clock and moves by what was slept here.
- * While the settings page is open (page.h) the step is the title's own
- * smallest, 1 ms, so nothing moves. While the console's screen is off the game
- * sleeps, and that time is no part of a step. */
-extern int sands_settings_open(void);
+ * While the console's screen is off the game sleeps, and that time is no part
+ * of a step. */
 extern uint64_t sands_dark_wait(void);
 static uint64_t sands_step_take(uint64_t *now, uint64_t before)
 {
     uint64_t elapsed = *now >= before ? *now - before : 0, slept = sands_step_wait(elapsed, sands_step_least());
     *now += slept;
-    elapsed = sands_settings_open() ? 1000 : elapsed + slept;
+    elapsed += slept;
     *now += sands_dark_wait();
     return elapsed;
 }

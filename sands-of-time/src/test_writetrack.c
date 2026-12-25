@@ -171,8 +171,8 @@ static void test_heap(void)
 static void test_blocks(void)
 {
     enum { AT = 0x74000000, BLOCKS = 300, FRAMES = 6000 };
-    static struct { uint32_t at, bytes; SandsBlock b; uint8_t kept[9000]; } r[BLOCKS];
-    unsigned seed = 5, changed = 0, i, n;
+    static struct { uint32_t at, bytes; SandsBlock b, still; uint8_t kept[9000], last[9000]; } r[BLOCKS];
+    unsigned seed = 5, changed = 0, asked = 0, rested = 0, i, n;
     uint32_t at = 64;
     assert(!mprotect(h, 4 << 20, PROT_READ | PROT_WRITE) && sands_track_init(&heap, h, NULL, AT));
     for (i = 0; i < BLOCKS; i++) {
@@ -198,6 +198,11 @@ static void test_blocks(void)
         for (i = 0; i < BLOCKS; i++) {
             int same = !memcmp(h + r[i].at, r[i].kept, r[i].bytes);
             if (rand_r(&seed) % 8 == 0) continue;           /* not drawn */
+            if (rand_r(&seed) % 3) {                        /* without a copy, among the others */
+                asked++;
+                if (sands_track_still(&heap, &r[i].still, AT + r[i].at, r[i].bytes)) { assert(!memcmp(h + r[i].at, r[i].last, r[i].bytes)); rested++; }
+                else memcpy(r[i].last, h + r[i].at, r[i].bytes);
+            }
             assert(sands_track_equal(&heap, &r[i].b, AT + r[i].at, r[i].kept, r[i].bytes) == same);
             if (!same) { memcpy(r[i].kept, h + r[i].at, r[i].bytes); changed++; }
         }
@@ -206,6 +211,8 @@ static void test_blocks(void)
            100.0 * heap.clean / ((double)heap.clean + heap.read));
     /* A page in three is written every frame. */
     assert(changed > 100 && heap.clean > heap.read / 2);
+    printf("without a copy: %u of %u at rest\n", rested, asked);
+    assert(rested > asked / 5 && !sands_track_still(&heap, &r[0].still, AT - 8, 16));
 }
 
 /* Writers on both views against the checker: a missed write is a failure. */

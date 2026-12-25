@@ -43,8 +43,17 @@ def native(text):
     text = edit(text, '        if (pipeline != bound_pipeline) {\n            SDL_BindGPUGraphicsPipeline(pass,pipeline);\n',
                 '        if (s_hidden.check) sands_hid_check_draw(draw->sands_hid);\n'
                 '        if (pipeline != bound_pipeline) {\n            SDL_BindGPUGraphicsPipeline(pass,pipeline);\n')
+    text = beside(text)
     return edit(text, '    if (pass) NG_END_PASS();\n#undef NG_END_PASS\n',
                 '    if (pass) NG_END_PASS();\n    sands_hid_check_end();\n    B->hid_frame = 0;\n#undef NG_END_PASS\n')
+
+
+def beside(text):
+    """The check in frames in which the title asks about its lamps: one query at a time, but both kinds in a frame."""
+    text = edit(text, '            const NgVisEvent *e = &B->vis_events[next_event++];\n            if (query)',
+                '            const NgVisEvent *e = &B->vis_events[next_event++];\n            if (s_hidden.open) sands_hid_check_draw(0);\n            if (query)')
+    return edit(text, '        if (s_hidden.check) sands_hid_check_draw(draw->sands_hid);\n',
+                '        if (s_hidden.check) sands_hid_check_draw(s_ng_visibility.enabled ? 0 : draw->sands_hid);\n')
 
 
 def decoder(text):
@@ -62,6 +71,9 @@ def hooks(text):
     return text + '\n#include "hidden_title.inc"\n#include "walk.inc"\n'
 
 
+# The check only: room for the marks around a piece, or what follows is counted with it.
+ROOM = ('if (sands_elem_checks()) { const uint32_t a_ = eax, c_ = ecx, d_ = edx; PUSH32(esp, 0x400); PUSH32(esp, 0x0002FCF4u); RECOMP_ABI_CALL(0x00370400u, sub_00370400); '
+        'eax = a_; ecx = c_; edx = d_; }\n')
 AGAIN = {
     'sub_000CCD30': (('loc_000CCEA3: ;\n    ebx = MEM32(esi + 0x8B);\n',
                       '    extern void sands_hid_lamp(uint32_t), sands_hid_again_end(void);\n'
@@ -72,6 +84,13 @@ AGAIN = {
                       '    extern void sands_hid_again_end(void);\n    extern int sands_hid_again(uint32_t, int);\n'
                       '    if (sands_hid_again(MEM32(ebx), 0)) { esp = esp - 0xC; goto loc_0030AB7C; }\n'),
                      ('loc_0030AB7C: ;\n', '    sands_hid_again_end();\n')),
+    'sub_003030F0': (('loc_00303225: ;\n', '    extern int sands_hid_grains(uint32_t), sands_elem_checks(void);\n    extern void sands_hid_grains_check(void);\n'
+                      '    ' + ROOM +
+                      '    if (sands_hid_grains(MEM32(ebp + 8))) { ebx = MEM32(esp + 0x10); goto loc_003032E9; }\n'),
+                     ('loc_0030329F: ;\n', '    ' + ROOM + '    sands_hid_grains_check();\n')),
+    'sub_0030DF60': (('loc_0030DF60: ;\n', '    extern int sands_elem_skip(uint32_t, uint32_t), sands_elem_checks(void);\n    extern void sands_elem_done(void);\n'
+                      '    ' + ROOM + '    if (sands_elem_skip(edi, ebx)) { esp += 4; return; }\n'),
+                     ('loc_0030DFBE: ;\n', '    ' + ROOM + '    sands_elem_done();\n')),
     'sub_002FF660': (('loc_002FF6BA: ;\n', '    extern void sands_hid_owns(uint32_t);\n    sands_hid_owns(edi);\n'),
                      ('loc_002FF805: ;\n', '    { extern void sands_hid_owns(uint32_t); sands_hid_owns(0); }\n')),
 }
@@ -87,6 +106,11 @@ def again(text, name):
     return text.replace(old, new)
 
 
+def room(address, back):
+    """The check only: the title makes room for the marks around an object, or its pixels go to the one before."""
+    return f'if (sands_hid_checks()) {{ PUSH32(esp, 0x400); PUSH32(esp, 0x{back:08X}u); RECOMP_ABI_CALL(0x{address:08X}u, sub_{address:08X}); }}\n'
+
+
 def lift(text):
     """unsorted_0000.c: the walk over a world's objects."""
     old = localize.extract(text, 'sub_0002FC30')
@@ -95,10 +119,11 @@ def lift(text):
             ('loc_0002FC3B: ;\n', '    extern void sands_hid_scene(uint32_t, uint32_t), sands_hid_end(void);\n'
                                   '    extern int sands_hid_skip(uint32_t);\n    extern uint32_t sands_hid_late(void);\n    sands_hid_scene(ebx, esi);\n'),
             ('loc_0002FC7F: ;\n', '    if (sands_hid_skip(edi)) goto loc_0002FCC8;\n'),
-            ('loc_0002FCF4: ;\n', '    while ((edi = sands_hid_late())) {                /* the check: as from loc_0002FC7F */\n'
+            ('loc_0002FCF4: ;\n', '    extern int sands_hid_checks(void);\n    ' + room(0x00370400, 0x0002FCF4) +
+                                  '    while ((edi = sands_hid_late())) {                /* the check: as from loc_0002FC7F */\n'
                                   '        PUSH32(esp, edi);\n        MEM32(esi + 0xA0) = MEM32(MEM32(edi + 0x14) + 0x10);\n'
                                   '        PUSH32(esp, 0x0002FC8Eu); RECOMP_ABI_CALL(0x003097A0u, sub_003097A0);\n        esp = esp + 4;\n'
-                                  '        MEM32(esi + 0xA0) = 0;\n        MEM32(esi + 0x97C) &= 0xFFFDFEFFu;\n    }\n    sands_hid_end();\n')):
+                                  '        MEM32(esi + 0xA0) = 0;\n        MEM32(esi + 0x97C) &= 0xFFFDFEFFu;\n        ' + room(0x00370400, 0x0002FCF4) + '    }\n    sands_hid_end();\n')):
         if new.count(anchor) != 1:
             raise ValueError(f'hidden: unexpected {anchor.strip()}')
         new = new.replace(anchor, anchor + code)

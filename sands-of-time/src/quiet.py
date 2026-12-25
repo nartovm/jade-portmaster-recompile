@@ -82,6 +82,14 @@ def native(text):
                   '    extern int sands_verbose(void);\n    if (last_log != now && now-last_log >= 5000 && sands_verbose()) {\n')
     text = change(text, '    int log_begin = compile_id<=16 || s_ng_compact_pipelines;\n',
                   '    extern int sands_verbose(void);\n    int log_begin = sands_verbose();\n')
+    # Twice a draw: the counter itself instead of the library's clock, and a
+    # plain read where nothing is compared or swapped.
+    text = change(text, '    QueryPerformanceCounter(&t0);\n    EnterCriticalSection(&s_hw.lock);\n    ng_boot_stage(2,"first guest resources begin (GPU vertex program)");',
+                  '    t0.QuadPart = (LONGLONG)sands_mono_ns();\n    EnterCriticalSection(&s_hw.lock);\n    ng_boot_stage(2,"first guest resources begin (GPU vertex program)");')
+    text = change(text, '    LeaveCriticalSection(&s_hw.lock);\n    QueryPerformanceCounter(&t1);\n    s_hw_stat_draw_ticks +=',
+                  '    LeaveCriticalSection(&s_hw.lock);\n    t1.QuadPart = (LONGLONG)sands_mono_ns();\n    s_hw_stat_draw_ticks +=')
+    text = change(text, 'int percent = (int)InterlockedCompareExchange(&s_render_percent,0,0);',
+                  'int percent = (int)__atomic_load_n(&s_render_percent, __ATOMIC_ACQUIRE);')
     return change(text, '        if(entry->shader) fprintf(stderr,"[HW native] translated vertex:',
                   '        extern int sands_verbose(void);\n'
                   '        if(entry->shader && sands_verbose()) fprintf(stderr,"[HW native] translated vertex:')

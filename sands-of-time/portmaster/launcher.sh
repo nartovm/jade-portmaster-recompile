@@ -13,6 +13,7 @@ GAMEDIR="/$directory/ports/sandsoftime"
 cd "$GAMEDIR" || exit 1
 mkdir -p conf
 > log.txt && exec > >(tee log.txt) 2>&1
+echo "The Sands of Time for PortMaster, version $(cat VERSION 2>/dev/null)"
 
 missing=
 for file in default.xbe prince.bf shaders.bin MEDIA SOUND VIDEO; do
@@ -32,7 +33,7 @@ export SDL_VIDEO_DRIVER=wayland SDL_AUDIO_DRIVER=pulseaudio,dummy
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/0-runtime-dir} WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-1}
 # The picture is shown and the game computed side by side, vertices go to the GPU.
 export RECOMP_HW_ASPECT=4:3 SANDS_ASYNC_PRESENT=1 RESOT_DEFER_PRESENT=1 RESOT_NATIVE_CPU_VSH=0 RECOMP_KERNEL_LOG_BUDGET=0
-# No frame counter until it is asked for: L3 + R3, or reSOT Options, Graphics.
+# No frame counter until it is asked for: L3 + R3, or Port Settings, Graphics.
 [ -s conf/resot-options.ini ] || cp resot-options.ini conf/
 # Saves and settings are for the player's eyes only.
 umask 077

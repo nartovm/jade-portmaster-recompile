@@ -17,6 +17,7 @@ cp portmaster/launcher.sh "dist/ports/Prince of Persia The Sands of Time.sh"
 chmod 755 dist/ports/*.sh
 cp portmaster/{port.json,gameinfo.xml,resot-options.ini} "$port/"
 cp portmaster/README.md "$port/$name.md"
+cp VERSION "$port/"
 
 deps=local/deps/upstream/build/deps
 cp ../LICENSE "$port/licenses/LICENSE.txt"

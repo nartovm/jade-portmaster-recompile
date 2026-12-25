@@ -30,6 +30,7 @@ def accesses(ir):
         name = name.removesuffix('.r')
         body = re.sub(r'(@(?:sub_\w+|sands_icall|sands_itail))\.r\(', r'\1(', body)
         body = re.sub(r'^(  store (?:volatile )?\w+) [^,]+,', r'\1,', body, flags=re.M) # a known value may replace a name
+        body = re.sub(r'@llvm\.\w+\.i\d+\([^\n]*', lambda m: re.sub(r'\b(i\d+) -?\d+\b', r'\1 ', m[0]), body)
         out[name] = [re.sub(r'%[\w.]+|, ![\w.]+|![\w.]+|#\d+|\bvolatile ', '', line).strip(' ,') for line in body.splitlines()
                      if re.search(r'\bvolatile\b|sands\.stack|\bcall\b(?!.*llvm\.(assume|threadlocal|read_register))| = f\w+ ', line)]
     return out
@@ -130,8 +131,10 @@ with tempfile.TemporaryDirectory() as work:
     units = ['sound/sound_0004.c', 'unsorted/unsorted_0002.c', 'unsorted/unsorted_0007.c', 'xdk/xgraphics/xgraphics_0000.c']
     if (stage / 'gen' / units[0]).exists():
         cc = ['clang-21', *arm, *opts, '-I' + str(stage / 'gen'), '-S', '-emit-llvm', '-o', '-']
-        jobs = [(u, subprocess.Popen([*cc, *extra, stage / 'gen' / u], stdout=subprocess.PIPE, text=True))
-                for u in units for extra in ([], [use])]
+        # GuestVectors changes what the compiler makes of a routine from the start (test_sse.py is for that).
+        first = dict(os.environ, SANDS_ONLY_VECTORS='1')
+        jobs = [(u, subprocess.Popen([*cc, use, stage / 'gen' / u], stdout=subprocess.PIPE, text=True, env=env))
+                for u in units for env in (first, None)]
         outs = [(u, p.communicate()[0], p.returncode) for u, p in jobs]
         for (unit, a, ra), (_, b, rb) in zip(outs[::2], outs[1::2]):
             assert not ra and not rb and a != b

@@ -29,8 +29,14 @@
 #define SANDS_MESH_PRIM 0x4D455348u     /* the kind of primitive of a record that is a SandsMeshDraw */
 enum { SANDS_MESH_VERTEX = 36, SANDS_MESH_AHEAD = 12, SANDS_MESH_MOST = 21845 };
 
+/* How a mesh fared against the depth map (cull.h). */
+#ifndef SANDS_CULL_PAST
+#define SANDS_CULL_PAST
+typedef struct { uint32_t hidden, seen, run; } SandsCullPast;
+#endif
 typedef struct {
     uint32_t tris;
+    SandsCullPast past;                 /* the executor's */
     uint32_t lo, count;                 /* the first position used and how many from there */
     uint32_t unique;
     uint64_t sum;                       /* sands_mesh_sum of the list */
@@ -86,6 +92,7 @@ static inline size_t sands_mesh_make(SandsMesh *m, const uint16_t *list, uint32_
     for (uint32_t k = 0; k < unique; k++) { place[k] = (uint16_t)(place[k] - lo); where[k] = (uint16_t)(where[k] - uv_lo); }
     memmove(m->at + unique, where, unique * 2);
     memmove(m->at + 2 * (size_t)unique, where + n, n * 2);
+    memset(&m->past, 0, sizeof m->past);
     m->tris = tris; m->lo = lo; m->count = hi - lo + 1; m->unique = unique; m->uv_lo = uv_lo; m->uv_count = uv_hi - uv_lo + 1;
     return sizeof(SandsMesh) + ((size_t)unique * 2 + n) * 2 + 2 * SANDS_MESH_AHEAD;
 }

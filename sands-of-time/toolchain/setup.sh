@@ -18,7 +18,7 @@ fi
 echo '9cd42377704398796071b8597cd7e21da254a43bad98c4199739647adc13fa6f  SDL3-3.4.18.zip' | sha256sum -c -
 (
     cd build-debs
-    apt-get download cmake cmake-data ninja-build libjsoncpp26 librhash1 libuv1t64 \
+    apt-get download cmake cmake-data ninja-build libarchive13t64 libjsoncpp26 librhash1 libuv1t64 \
         libpulse-dev libwayland-bin libwayland-dev libxkbcommon-dev libdecor-0-dev libegl-dev \
         libgles-dev libgl-dev libglx-dev libgcc-15-dev-arm64-cross libc6-arm64-cross \
         libgcc-s1-arm64-cross libstdc++-15-dev-arm64-cross libstdc++6-arm64-cross

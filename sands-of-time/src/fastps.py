@@ -104,7 +104,7 @@ def native(text):
     text = edit(text, 'for (l = 0; l < 24; l++)', 'for (l = 0; l < 24*SANDS_BORDER_KINDS; l++)')
     text = edit(text, 'static SDL_GPUSampler *ng_sampler(const Texture *t)\n{\n',
                 '#include "border.inc"\nstatic SDL_GPUSampler *ng_sampler_border(const Texture *t, uint32_t border)\n{\n')
-    text = edit(text, '    int idx = mode * 7 + lod_b;\n', '    int idx = mode * 7 + lod_b + 24 * (int)border;\n')
+    text = edit(text, '    int idx = mode * 8 + lod_b;\n', '    int idx = mode * 8 + lod_b + 24 * (int)border;\n')
     text = edit(text, '        ci.max_lod = 1000;\n        s_ng.samplers[u][v][idx] = SDL_CreateGPUSampler(s_ng.device, &ci);\n',
                 '        ci.max_lod = 1000;\n'
                 '        if (border) {\n'

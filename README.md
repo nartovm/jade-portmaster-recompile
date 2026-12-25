@@ -1,17 +1,33 @@
-# Prince of Persia: The Sands of Time for PortMaster, recompiled from your own disc
+# Prince of Persia for PortMaster, recompiled from your own Xbox discs
 
-The Xbox game of 2003 as a native program for small ARM handhelds. There is no
-emulator inside: the game's own code is translated from x86 to C on your
-computer, compiled for the console, and drawn by its GPU through Vulkan.
+**Version 0.8**
+
+The Xbox games as native programs for small ARM handhelds. There is no emulator
+inside: the game's own code is translated from x86 to C on your computer,
+compiled for the console, and drawn by its GPU through Vulkan.
 
 **There is no game here, and no built copy of one.** This repository has the
 recipe: scripts that turn the image of your own Xbox disc into a port, and all
 we wrote to make it run well on four small cores and 1 GB of memory.
 
-The port is in the folder [sands-of-time](sands-of-time/). On the R36S it plays at
-640×480: 26 to 58 frames a second in play, depending on the room.
+| Game | Folder | State |
+|---|---|---|
+| The Sands of Time (2003) | [sands-of-time](sands-of-time/) | **0.8**: build it and play. 640×480, 30 to 59 frames a second depending on the room |
+| Warrior Within (2004) | [warrior-within](warrior-within/) | not here yet, only a place for it |
+| The Two Thrones (2005) | [the-two-thrones](the-two-thrones/) | not here yet, only a place for it |
 
 *По-русски: [README.ru.md](README.ru.md)*
+
+## Will it work for you?
+
+| | Works | Does not |
+|---|---|---|
+| **Disc** | The American Xbox release (NTSC-U) of *The Sands of Time*, as an image of the whole disc | Other regions, other platforms, images with parts cut out. The scripts check and stop |
+| **Computer** | Linux on an x86-64 processor: Ubuntu 26.04 directly, any other in a container (Docker) | Windows and macOS by themselves; computers with an ARM processor |
+| **Console** | R36S (RK3326, 1 GB) with **Arch R 3.2.0** | ArkOS: its C library is too old. Anything without Vulkan and Wayland. Other systems and other consoles have not been tried |
+
+The [page of the game](sands-of-time/README.md#what-you-need) has the details and the
+reasons.
 
 ## From your disc to the console
 
@@ -20,22 +36,31 @@ flowchart LR
     disc["Image of your Xbox disc"] --> build
     here["This repository:<br>scripts and our own code"] --> build
     net["rePOP, SDL, compilers<br>(downloaded, checked by hash)"] --> build
-    build["build.sh on your Linux PC,<br>one command"] --> ports["dist/ports"]
+    build["One command<br>on your Linux PC"] --> ports["dist/ports"]
     ports -->|card reader or network| console["Ports menu of the console"]
 ```
 
 ```sh
 git clone <this repository>
 cd prince-of-persia-portmaster-recompile/sands-of-time
-./build.sh "/path/to/your disc.iso"
+./build-docker.sh "/path/to/your disc.iso"     # any Linux with Docker
+./build.sh "/path/to/your disc.iso"            # or this one, on Ubuntu 26.04
 ```
 
 Then copy what is in `dist/ports` into `roms/ports` on the card. The
 [page of the game](sands-of-time/README.md) says what you need, how to install
-over the network, and what to expect.
+over the network, and what to expect. [CHANGELOG.md](CHANGELOG.md) says what is
+new.
 
 What you build contains the game. Keep it on your own console: it is not yours
 to pass on, and not ours.
+
+## A small heat sink is worth more than any setting
+
+The console all numbers here come from has one: a very small one, glued onto the
+processor. Without it the R36S reaches 85 °C half a minute into the game and slows
+its processor from 1416 to 600 MHz. With it the processor never went below 1008 MHz
+in the same test, and the same room ran 12 to 27 % faster. [More about it](sands-of-time/README.md#the-heat-sink).
 
 ## What you may do with this
 

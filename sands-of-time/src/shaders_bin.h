@@ -6,6 +6,8 @@
  *   uint32_t byte_size;      // == 4 + count * 16
  *   uint32_t token;          // (count << 16) | 0x2078
  *   uint32_t microcode[count * 4];
+ * The sequels name a program by two words: a record there begins with one more.
+ * The Two Thrones has a version in front of them all.
  * No game data is embedded here; callers pass the player's file path. */
 
 #include <stdint.h>
@@ -20,8 +22,16 @@ static inline int sands_shaders_bin_walk(const uint8_t *buf, size_t size,
 {
     size_t p = 0;
     int total = 0;
-    while (p + 12 <= size) {
+    uint32_t word[5] = {0};
+    if (size >= 20) memcpy(word, buf, 20);
+    /* 1: the word before a record, 2: that and one before them all (The Two Thrones). */
+    const int form = (word[3] & 0xFFFFu) == 0x2078u && word[2] == 4u + (word[3] >> 16) * 16u ? 1 :
+                     (word[4] & 0xFFFFu) == 0x2078u && word[3] == 4u + (word[4] >> 16) * 16u ? 2 : 0;
+    const size_t more = form ? 4 : 0;
+    if (form == 2) p = 4;
+    while (p + 12 + more <= size) {
         uint32_t sid, bsz, tok, count;
+        p += more;
         memcpy(&sid, buf + p, 4);
         memcpy(&bsz, buf + p + 4, 4);
         memcpy(&tok, buf + p + 8, 4);

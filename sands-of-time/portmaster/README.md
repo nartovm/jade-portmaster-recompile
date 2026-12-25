@@ -5,7 +5,8 @@ It contains the game's code and, in `gamedata`, the game's files: keep it to
 yourself.
 
 It needs two sticks, Vulkan and Wayland, and 1 GB of memory. It was made for
-the R36S with Arch R 3.2.0 and has not been tried anywhere else.
+the R36S with Arch R 3.2.0 and has not been tried anywhere else. The file
+`VERSION` says which one this is.
 
 Your saves and settings are in `sandsoftime/conf`. An update leaves them alone.
 If something goes wrong, `log.txt` and `conf/logs` say what.
@@ -17,7 +18,7 @@ for the model of the Xbox's sound chip.
 ## Controls
 
 The buttons do what their labels say; the console's menu can change that for
-each game. In the game, *reSOT Options → Controls* assigns every action anew.
+each game. In the game, *Port Settings → Controls* assigns every action anew.
 
 | Button | Action |
 |--|--|

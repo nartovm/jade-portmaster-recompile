@@ -24,7 +24,7 @@ executable: four lines in a row that agree stop the commit.
 | Edits that quote [rePOP](https://github.com/FulGerNet/rePOP) or [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) to say where a change goes | reSOT contributors; sp00nz | MIT |
 | Edits of the model of the Xbox's sound chip: `src/apu*`, `src/test_apu.*` | the authors of [xemu](https://github.com/xemu-project/xemu): espes, Jannik Vogel, Matt Borgerson | LGPL 2.1 or later |
 | Changes to [SDL](https://github.com/libsdl-org/SDL) 3.4.18: `toolchain/sdl-*`, `toolchain/gpu-trace.*` | Sam Lantinga and contributors, plus rePOP's additions | zlib and MIT |
-| Letters of DejaVu Sans, drawn as small pictures: 27 for the "Preparing shaders" screen, `src/prepare_font.h`, and the Latin alphabet of the settings page, `src/page_font.h` | Bitstream, Inc.; the DejaVu project | DejaVu |
+| 27 letters of DejaVu Sans, drawn as small pictures for the "Preparing shaders" screen: `src/prepare_font.h` | Bitstream, Inc.; the DejaVu project | DejaVu |
 
 `REUSE.toml` has the same for every single file, the texts of the licences are in
 `LICENSES/`. SDL is altered here, and so is its library in a build.
@@ -53,7 +53,7 @@ numbers. It was measured with Clang's own profiler and has no code in it.
 | glslang, SPIRV-Tools, SPIRV-Headers | GitHub, Khronos | BSD, Apache 2.0, MIT and others |
 | DirectXShaderCompiler 1.9.2609 | GitHub, Microsoft | NCSA; used on the PC only |
 | Capstone 5.0.6 | PyPI | BSD; used on the PC only |
-| Libraries and headers for ARM64 | Ubuntu's archive | their own |
+| Libraries and headers for ARM64, and in a container the compiler | Ubuntu's archive; in a container as it was on 25 December 2026 | their own |
 | The image of Arch R 3.2.0, for the libraries of the console | GitHub, Arch R | their own; nothing of it goes into the port |
 
 rePOP's repository also has the game's code in translation, a picture of the

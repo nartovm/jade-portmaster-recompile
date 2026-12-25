@@ -5,6 +5,7 @@ import compact
 import direct
 import direct3d
 import expand
+import cull
 import faint
 import hashlib
 import os
@@ -13,6 +14,9 @@ import re
 import localize
 import psflags
 import lists
+import water
+import moving
+import sse
 import mesh
 import pcpool
 import polls
@@ -230,7 +234,7 @@ def add_graphics_menu(name, text):
         swap('#define RESOT_NATIVE_GRAPHICS_ITEMS 4', '#define RESOT_NATIVE_GRAPHICS_ITEMS 12')
     if name == 'options_android.c':
         emit(Path('port/android/src/gfx_settings.h'), Path(__file__).with_name('gfx_settings.h').read_bytes())
-        for header in ('graphicsmenu.h', 'page.h', 'page_font.h', 'page_items.h'):
+        for header in ('graphicsmenu.h',):
             emit(Path('port/android/src') / header, Path(__file__).with_name(header).read_bytes())
         emit(Path('port/android/src/audio_gain.h'), Path(__file__).with_name('audio_gain.h').read_bytes())
         emit(Path('port/android/src/audio_reserve.h'), Path(__file__).with_name('audio_reserve.h').read_bytes())
@@ -261,7 +265,7 @@ def add_graphics_menu(name, text):
              'static int s_resolution = 7; /* Android default: guest-sized main targets (480p). */')
         swap('    fprintf(f,"[Diagnostics]\\nConsoleLogs=%d\\n",s_console_logs);\n',
              '    fprintf(f,"[CustomGraphics]\\nPostFX=%d\\nBloomScalePercent=%d\\nShadows=%d\\nTextureGlow=%d\\n"\n'
-             '              "MaxTextureSize=%d\\nTextureFilter=%d\\nMipmaps=%d\\nMipLodBias=%d\\nSkipLayers=%d\\nShowFPS=%d\\nTextSize=%d\\n",\n'
+             '              "MaxTextureSize=%d\\nTextureFilter=%d\\nMipmaps=%d\\nMipLodBias=%d\\nDetailDistance=%d\\nSkipLayers=%d\\nShowFPS=%d\\nTextSize=%d\\n",\n'
              '            atomic_load_explicit(&g_sands_gfx.postfx, memory_order_relaxed),\n'
              '            atomic_load_explicit(&g_sands_gfx.bloom_scale, memory_order_relaxed),\n'
              '            atomic_load_explicit(&g_sands_gfx.shadows, memory_order_relaxed),\n'
@@ -270,6 +274,7 @@ def add_graphics_menu(name, text):
              '            atomic_load_explicit(&g_sands_gfx.tex_filter, memory_order_relaxed),\n'
              '            atomic_load_explicit(&g_sands_gfx.mipmaps, memory_order_relaxed),\n'
              '            atomic_load_explicit(&g_sands_gfx.lod_bias_x10, memory_order_relaxed),\n'
+             '            sands_detail_level(atomic_load_explicit(&g_sands_gfx.lod_bias_x10, memory_order_relaxed)),\n'
              '            atomic_load_explicit(&g_sands_gfx.skip_layers, memory_order_relaxed),\n'
              '            atomic_load_explicit(&g_sands_gfx.show_fps, memory_order_relaxed),\n'
              '            atomic_load_explicit(&g_sands_gfx.text_size, memory_order_relaxed));\n'
@@ -316,12 +321,11 @@ def add_graphics_menu(name, text):
              '        }\n'
              '        case 8: {\n'
              '            int v = atomic_load_explicit(&g_sands_gfx.tex_filter, memory_order_relaxed);\n'
-             '            snprintf(out, size, "Texture filter: %s", v == 0 ? "Nearest" : v == 1 ? "Bilinear" : "Trilinear"); break;\n'
+             '            snprintf(out, size, "Texture filter: %s", v == 1 ? "Bilinear" : "Trilinear"); break;\n'
              '        }\n'
              '        case 9: {\n'
-             '            int m = atomic_load_explicit(&g_sands_gfx.mipmaps, memory_order_relaxed);\n'
              '            int b = atomic_load_explicit(&g_sands_gfx.lod_bias_x10, memory_order_relaxed);\n'
-             '            snprintf(out, size, "Detail distance: %s", !m ? "Max" : b >= 15 ? "Low" : b >= 5 ? "Medium" : "High"); break;\n'
+             '            snprintf(out, size, "Detail distance: %s", ((const char *const[]){"Low", "Medium", "High", "Max"})[sands_detail_level(b)]); break;\n'
              '        }\n'
              '        case 10: {\n'
              '            int v = atomic_load_explicit(&g_sands_gfx.show_fps, memory_order_relaxed);\n'
@@ -363,9 +367,9 @@ def add_graphics_menu(name, text):
              '        if (!g_sands_gfx.env_tex_filter)\n'
              '            atomic_store_explicit(&g_sands_gfx.tex_filter, sands_gfx_clamp_filter(ini_get("CustomGraphics","TextureFilter",2)), memory_order_relaxed);\n'
              '        if (!g_sands_gfx.env_mipmaps)\n'
-             '            atomic_store_explicit(&g_sands_gfx.mipmaps, ini_get("CustomGraphics","Mipmaps",1) != 0 ? 1 : 0, memory_order_relaxed);\n'
+             '            atomic_store_explicit(&g_sands_gfx.mipmaps, 1, memory_order_relaxed);   /* Mipmaps=0 was the old Max */\n'
              '        if (!g_sands_gfx.env_lod_bias)\n'
-             '            atomic_store_explicit(&g_sands_gfx.lod_bias_x10, sands_gfx_clamp_lod(ini_get("CustomGraphics","MipLodBias",0)), memory_order_relaxed);\n'
+             '            atomic_store_explicit(&g_sands_gfx.lod_bias_x10, sands_detail_saved(ini_get("CustomGraphics","DetailDistance",-1), ini_get("CustomGraphics","Mipmaps",1), ini_get("CustomGraphics","MipLodBias",0)), memory_order_relaxed);\n'
              '        if (!g_sands_gfx.env_skip_layers)\n'
              '            atomic_store_explicit(&g_sands_gfx.skip_layers, ini_get("CustomGraphics","SkipLayers",0) & 31, memory_order_relaxed);\n'
              '        if (!g_sands_gfx.env_show_fps)\n'
@@ -569,17 +573,17 @@ def add_granular_gfx_native(text):
          '    /* Keep HD fonts/logos, 2D/projected UI/HUD sprites, and linear render targets crisp. */\n'
          '    int keep_native = s_ng_last_tex_ui || (!s_gpu.depth_test && !s_gpu.depth_mask) ||\n'
          '                      s_hw.batch_hud || s_hw.batch_projected_2d || !tex_size_from_format(t->color);\n'
-         '    int mode = linear ? (keep_native ? 2 : sands_gfx_tex_filter()) : 0; /* 0=nearest, 1=bilinear, 2=trilinear */\n'
-         '    int lod_b = (mode && !keep_native) ? (sands_gfx_lod_bias_x10() / 5) : 0;\n'
-         '    if (lod_b > 6) lod_b = 6;\n'
+         '    int mode = linear ? (keep_native ? 2 : sands_gfx_tex_filter()) : 0; /* 0=the title asked for nearest, 1=bilinear, 2=trilinear */\n'
+         '    int lod_b = (mode && !keep_native) ? (sands_gfx_lod_bias_x10() + 20) / 5 : 4; /* 0..7: -2.0..+1.5 */\n'
+         '    if (lod_b > 7) lod_b = 7;\n'
          '    /* Linear guest images and sampled render targets have exactly one level. */\n'
          '    if (mode == 2 && !tex_size_from_format(t->color)) mode = 1;\n'
-         '    int idx = mode * 7 + lod_b;\n'
+         '    int idx = mode * 8 + lod_b;\n'
          '    if (!s_ng.samplers[u][v][idx]) {\n'
          '        SDL_GPUSamplerCreateInfo ci = {0};\n'
          '        ci.min_filter = ci.mag_filter = mode ? SDL_GPU_FILTER_LINEAR : SDL_GPU_FILTER_NEAREST;\n'
          '        ci.mipmap_mode = (mode == 2) ? SDL_GPU_SAMPLERMIPMAPMODE_LINEAR : SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;\n'
-         '        ci.mip_lod_bias = (float)(lod_b * 5) * 0.1f;\n'
+         '        ci.mip_lod_bias = (float)(lod_b - 4) * 0.5f;\n'
          '        ci.address_mode_u = addr[u]; ci.address_mode_v = addr[v]; ci.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;\n'
          '        ci.max_lod = 1000;\n'
          '        s_ng.samplers[u][v][idx] = SDL_CreateGPUSampler(s_ng.device, &ci);\n'
@@ -1853,7 +1857,7 @@ def add_prewarm(text):
 
 def add_counter(text):
     # Only the swapchain blit gets an overlay, never a guest texture.
-    for name in ('counter.h', 'counter.inc', 'textures.inc', 'composite.h', 'page.h', 'page_font.h'):
+    for name in ('counter.h', 'counter.inc', 'textures.inc', 'composite.h'):
         emit(Path('port/third_party/xboxrecomp/src/kernel') / name,
              Path(__file__).with_name(name).read_bytes())
     def change(old, new):
@@ -1869,8 +1873,6 @@ def add_counter(text):
     change('        if (s_ng.composed) SDL_ReleaseGPUTexture(s_ng.device,s_ng.composed);',
            '        if (sands_meter) SDL_ReleaseGPUTexture(s_ng.device, sands_meter);\n'
            '        sands_meter = NULL; sands_stats = (SandsCounter){0};\n'
-           '        if (sands_page_image) SDL_ReleaseGPUTexture(s_ng.device, sands_page_image);\n'
-           '        sands_page_image = NULL; sands_page_painted = 0;\n'
            '        if (s_ng.composed) SDL_ReleaseGPUTexture(s_ng.device,s_ng.composed);')
     change('static void ng_blit(SDL_GPUTexture *target_image,',
            'static void sands_blit(SDL_GPUTexture *meter, SDL_GPUTexture *target_image,')
@@ -2710,9 +2712,10 @@ def add_kick_history(text):
          Path(__file__).with_name('writetrack.h').read_bytes())
     emit(Path('port/third_party/xboxrecomp/src/kernel/slots.h'), Path(__file__).with_name('slots.h').read_bytes())
     emit(Path('port/third_party/xboxrecomp/src/kernel/records.h'), Path(__file__).with_name('records.h').read_bytes())
-    for name in ('mesh.h', 'lists.h', 'queued.h', 'pcpool.inc'):
+    for name in ('mesh.h', 'lists.h', 'moving.h', 'queued.h', 'pcpool.inc'):
         emit(Path('port/third_party/xboxrecomp/src/kernel') / name, Path(__file__).with_name(name).read_bytes())
-    emit(Path('port/third_party/xboxrecomp/src/kernel/kept.h'), Path(__file__).with_name('kept.h').read_bytes())
+    for name in ('kept.h', 'vsh_place.inc'):
+        emit(Path('port/third_party/xboxrecomp/src/kernel') / name, Path(__file__).with_name(name).read_bytes())
     emit(Path('port/third_party/xboxrecomp/src/kernel/pb_join.h'), Path(__file__).with_name('pb_join.h').read_bytes())
     emit(Path('port/third_party/xboxrecomp/src/kernel/pb_state.h'), Path(__file__).with_name('pb_state.h').read_bytes())
     # Room for the guest's first and last 64 KB once more (guest_edges.h).
@@ -3640,9 +3643,9 @@ void sub_000E0EF0(void)
             # title's own XGCreateBuffer (0x003C9D6E) makes: count, data, size.
             emit(src.relative_to(up).with_name('loadhold.h'), Path(__file__).with_name('loadhold.h').read_bytes())
             emit(src.relative_to(up).with_name('scenes.inc'), Path(__file__).with_name('scenes.inc').read_bytes())
-            for name in ('polls.inc', 'd3d.inc', 'kept.h', 'records.h', 'wave.inc', 'grains.inc', 'mesh.inc', 'mesh.h'):
+            for name in ('polls.inc', 'd3d.inc', 'kept.h', 'records.h', 'wave.inc', 'grains.inc', 'mesh.inc', 'mesh.h', 'lights.inc', 'water.inc'):
                 emit(src.relative_to(up).with_name(name), Path(__file__).with_name(name).read_bytes())
-            data = data + b'\n#include "scenes.inc"\n#include "polls.inc"\n#include "wave.inc"\n#include "grains.inc"\n#include "mesh.inc"\n' + b'''
+            data = data + b'\n#include "scenes.inc"\n#include "polls.inc"\n#include "wave.inc"\n#include "grains.inc"\n#include "mesh.inc"\n#include "lights.inc"\n#include "water.inc"\n' + b'''
 extern void sub_0036B810(void);
 extern void sub_0036C990(void);
 static void sands_movie_black(void)
@@ -3720,7 +3723,7 @@ void sub_003CDD97(void)
             data = add_graphics_menu(src.name, data.decode()).encode()
         if src.name == 'target_hooks.c':
             data = hookregs.hooks(uitext.hooks(hidden.hooks(data.decode()))).encode()
-            for name in ('hidden.h', 'hidden_title.inc', 'walk.inc', 'text_size.inc', 'menu_middle.inc'):
+            for name in ('hidden.h', 'hidden_title.inc', 'elems.h', 'elems.inc', 'cull.h', 'writetrack.h', 'walk.inc', 'text_size.inc', 'menu_middle.inc'):
                 emit(src.relative_to(up).with_name(name), Path(__file__).with_name(name).read_bytes())
         if src.name == 'resot_hd_font.h':
             text = data.decode()
@@ -3888,7 +3891,7 @@ void sub_003CDD97(void)
             for name in ('texture16.h', 'texture_formats.inc', 'pso_policy.h'):
                 emit(src.parent.relative_to(up) / name, Path(__file__).with_name(name).read_bytes())
             text = psflags.native(textrack.native(faint.native(uitext.native(hidden.native(level.native(fastps.native(followup.native(text))))))))
-            for name in ('discard.h', 'followup.inc', 'late_pass.inc', 'fast_ps.h', 'fast_ps.inc', 'border.h', 'border.inc', 'composite.inc', 'screen_copy.h', 'screen_copy.inc', 'level.h', 'level.inc', 'hidden.h', 'hidden.inc', 'ui_sheet.h', 'ui_sheet.inc', 'faint.h', 'faint.inc', 'textrack.inc', 'ps_flags.h'):
+            for name in ('discard.h', 'followup.inc', 'late_pass.inc', 'fast_ps.h', 'fast_ps.inc', 'border.h', 'border.inc', 'composite.inc', 'screen_copy.h', 'screen_copy.inc', 'level.h', 'level.inc', 'hidden.h', 'hidden.inc', 'ui_sheet.h', 'ui_sheet.inc', 'faint.h', 'faint.inc', 'cull.h', 'cull.inc', 'elems.h', 'textrack.inc', 'ps_flags.h'):
                 emit(src.parent.relative_to(up) / name, Path(__file__).with_name(name).read_bytes())
             emit(src.parent.relative_to(up) / 'compact.h', Path(__file__).with_name('compact.h').read_bytes())
             data = compact.native(hotpaths.small_programs(hotpaths.textures(hotpaths.uniforms(text)))).encode()
@@ -4106,7 +4109,6 @@ int main(''')
                 event.type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
                 static SDL_JoystickID device;
                 static unsigned held;
-                static Uint64 both_at;
                 unsigned bit = event.gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_STICK ? 1 :
                                event.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_STICK ? 2 : 0;
                 if (device != event.gbutton.which) {
@@ -4114,17 +4116,13 @@ int main(''')
                     device = event.gbutton.which;
                 }
                 if (event.type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
-                    /* Held longer, both sticks open the settings page (page.h). */
-                    if (held == 3 && bit && event.common.timestamp - both_at < 700000000ull) {
+                    if (held == 3 && bit) {
                         extern void sands_toggle_counter(void);
                         sands_toggle_counter();
                     }
                     held &= ~bit;
                 }
-                else if (bit && !(held & bit)) {
-                    held |= bit;
-                    if (held == 3) both_at = event.common.timestamp;
-                }
+                else held |= bit;
             }
             if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
                 SDL_Gamepad *pad = SDL_GetGamepadFromID(event.gbutton.which);
@@ -4171,6 +4169,10 @@ int main(''')
             data = mesh.FILES[src.name](data.decode()).encode()
         if src.name in lists.FILES and 'xbox-demo' not in src.parts:
             data = lists.FILES[src.name](data.decode()).encode()
+        if src.name in moving.FILES and 'xbox-demo' not in src.parts:
+            data = moving.FILES[src.name](data.decode()).encode()
+        if src.name in cull.FILES and 'xbox-demo' not in src.parts:
+            data = cull.FILES[src.name](data.decode()).encode()
         if src.name in pcpool.FILES and 'xbox-demo' not in src.parts:
             data = pcpool.FILES[src.name](data.decode()).encode()
         if src.name == 'resot_native_combiner.h':
@@ -4303,6 +4305,7 @@ def localize_lifted():
                     ('unsorted/unsorted_0002.c', 'sub_00042D00'),
                     ('unsorted/unsorted_0002.c', 'sub_00045980'),
                     ('unsorted/unsorted_0000.c', 'sub_0002FA00'),
+                    ('unsorted/unsorted_0014.c', 'sub_003080C0'),
                     ('xdk/xgraphics/xgraphics_0000.c', 'sub_003CDD97')):
         text = sources.get(rel) or (gen / rel).read_text()
         old = f'void {fn}(void)\n{{'
@@ -4310,6 +4313,7 @@ def localize_lifted():
             raise ValueError(f'{rel}: expected 1 definition of {fn}')
         text = text.replace(old, f'void {fn}_gen(void)\n{{', 1)
         sources[rel] = text
+    sources['unsorted/unsorted_0002.c'] = water.loops(sources['unsorted/unsorted_0002.c'])
     # Keep the packer beside its hot caller so Clang can inline it and
     # access the consolidated TLS register file in all three routines.
     for rel, fn, impl in (('sound/sound_0004.c', '000CF790', 'pack_vertex.inc'),
@@ -4330,7 +4334,7 @@ def localize_lifted():
     # What stands behind a wall (hidden.h).
     rel = 'unsorted/unsorted_0000.c'
     sources[rel] = hidden.lift(sources.get(rel) or (gen / rel).read_text())
-    for rel, name in (('sound/sound_0004.c', 'sub_000CCD30'), ('unsorted/unsorted_0014.c', 'sub_0030AA80'), ('unsorted/unsorted_0014.c', 'sub_002FF660')):
+    for rel, name in (('sound/sound_0004.c', 'sub_000CCD30'), ('unsorted/unsorted_0014.c', 'sub_0030AA80'), ('unsorted/unsorted_0014.c', 'sub_002FF660'), ('unsorted/unsorted_0014.c', 'sub_003030F0'), ('unsorted/unsorted_0015.c', 'sub_0030DF60')):
         sources[rel] = hidden.again(sources.get(rel) or (gen / rel).read_text(), name)
     # The lists of actors, read ahead (actors.h).
     for rel, name in (('unsorted/unsorted_0008.c', 'sub_000E8AD0'), ('unsorted/unsorted_0008.c', 'sub_000E8950'), ('main/main_0002.c', 'sub_00022F40')):
@@ -4352,6 +4356,13 @@ def localize_lifted():
 LOCALIZE = os.environ.get('SANDS_LOCALIZE', '1')
 if LOCALIZE not in ('0', '1'):
     raise ValueError('SANDS_LOCALIZE must be 0 or 1')
+# XMM registers as vectors of the host (sse.py). Off: in this title the
+# gain was within the spread, and what was tested on the console is without it.
+SSE = os.environ.get('SANDS_SSE', '0')
+if SSE not in ('0', '1'):
+    raise ValueError('SANDS_SSE must be 0 or 1')
+if SSE == '1':
+    localize.GUEST = sse.guest(localize.GUEST)
 LOCALIZE_ALL = os.environ.get('SANDS_LOCALIZE_ALL', '1')
 if LOCALIZE_ALL not in ('0', '1'):
     raise ValueError('SANDS_LOCALIZE_ALL must be 0 or 1')
@@ -4363,6 +4374,8 @@ D3D = 'xdk/d3d8/d3d8_0000.c'
 
 
 def optimise(text):
+    if SSE == '1':
+        text = sse.code(text)
     return localize.optimise(text, LOCALIZE_ALL == '1') if LOCALIZE == '1' else text
 
 
@@ -4395,6 +4408,8 @@ def stage_lift(changed):
     types = (gen / 'recomp_types.h').read_text()
     if LOCALIZE == '1':
         localize.check_guest_helpers(types)
+    if SSE == '1':
+        types = sse.types(types)
     changed['recomp_types.h'] = icalls.types(extended.types(localize.lift_types(types)))
     changed['recomp_dispatch.c'] = icalls.dispatch((gen / 'recomp_dispatch.c').read_text())
     files = {p.relative_to(gen) for p in gen.rglob('*') if p.is_file()}
@@ -4440,6 +4455,8 @@ def stage_lift(changed):
     shared_counts.check_retail(counted)
     for name, source in (('sands_regs.h', 'regs.h'), ('sands_apu_mmio.h', 'apu_mmio.h'), ('actors.h', 'actors.h')):
         data = Path(__file__).with_name(source).read_bytes()
+        if source == 'regs.h' and SSE == '1':
+            data = sse.regs(data.decode()).encode()
         write_copy(stage / name, data)
         files.add(Path(name))
     for name in sorted(NATIVE):
@@ -4528,7 +4545,7 @@ def stage_fp():
         for path in [out / 'd3d8_0000.c', *sorted((out / 'gen').rglob('*.c'))]:
             if path == out / 'gen' / D3D:
                 continue
-            found = remaining.intersection(re.findall(r'^void (sub_\w+)\(void\)\n\{', path.read_text(), re.M))
+            found = remaining.intersection(re.findall(r'^void (sub_[0-9A-F]{8})(?:_gen)?\(void\)\n\{', path.read_text(), re.M))
             if found:
                 units.append(str(path.relative_to(out)))
                 remaining -= found

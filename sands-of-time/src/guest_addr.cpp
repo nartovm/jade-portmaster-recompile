@@ -1,4 +1,4 @@
-// Three passes over the lifted code. Run last, after the ordinary -O2 pipeline
+// Four passes over the lifted code. The last three run last, after the ordinary -O2 pipeline
 // (and after localize_fp).
 //
 // GuestRegisters: a guest register is written to g_regs when something can
@@ -31,6 +31,7 @@
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SmallSet.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/Analysis/BranchProbabilityInfo.h"
 #include "llvm/Analysis/CFG.h"
@@ -54,6 +55,140 @@ using namespace llvm;
 using namespace llvm::PatternMatch;
 
 namespace {
+// GuestVectors, before everything else: the XMM registers a lifted routine
+// uses are variables of its own. They are read from g_regs where it begins and
+// after each call that may change them, and written back before such a call and
+// where it returns. In g_regs itself a register written lane by lane was never
+// a value the compiler could keep: it went through memory between two
+// instructions of the guest.
+struct GuestVectors : PassInfoMixin<GuestVectors> {
+    enum { Xmm = offsetof(SandsRegs, g_xmm), Mmx = offsetof(SandsRegs, g_mm) };
+    const GlobalVariable *regs = nullptr;
+    const DataLayout *dl = nullptr;
+    DenseMap<const Function *, bool> known;
+
+    // The place in g_regs a pointer names; -1: not g_regs, -2: a variable place in it.
+    int64_t place(const Value *p) const
+    {
+        int64_t sum = 0;
+        bool fixed = true;
+        while (true) {
+            if (auto *gep = dyn_cast<GEPOperator>(p)) {
+                APInt k(dl->getIndexTypeSizeInBits(gep->getType()), 0);
+                if (!gep->accumulateConstantOffset(*dl, k)) fixed = false;
+                sum += k.getSExtValue();
+                p = gep->getPointerOperand();
+            } else if (auto *in = dyn_cast<IntrinsicInst>(p); in && in->getIntrinsicID() == Intrinsic::threadlocal_address) {
+                p = in->getArgOperand(0);
+            } else break;
+        }
+        return p != regs ? -1 : fixed ? sum : -2;
+    }
+
+    // A helper of the same file that neither has g_regs nor calls anything that may.
+    bool apart(const Function *f)
+    {
+        if (!f) return false;
+        if (f->isIntrinsic()) return true;
+        auto it = known.find(f);
+        if (it != known.end()) return it->second;
+        if (f->isDeclaration())
+            return known[f] = StringSwitch<bool>(f->getName()).Cases("sqrtf", "sqrt", "fabs", "fabsf", "floor", true).Cases("ceil", "rint", "nearbyint", true)
+                                  .Cases("memcpy", "memset", "memmove", "ldexp", "fmod", true).Cases("sin", "cos", "tan", "atan2", "log2", "exp2", true).Default(false);
+        known[f] = false;                                   // recursion
+        if (!f->hasLocalLinkage()) return false;
+        for (const Instruction &i : instructions(*f)) {
+            for (const Value *v : i.operands()) if (v == regs) return false;
+            if (auto *call = dyn_cast<CallBase>(&i)) if (!apart(call->getCalledFunction())) return false;
+        }
+        return known[f] = true;
+    }
+
+    bool routine(Function &f)
+    {
+        struct Use { Instruction *at; unsigned operand; unsigned k, inside; };
+        SmallVector<Use, 64> uses;
+        SmallVector<Instruction *, 32> syncs, ends;
+        bool written[8] = {}, touched[8] = {};
+        for (Instruction &i : instructions(f)) {
+            if (isa<GetElementPtrInst>(i)) continue;
+            if (isa<ReturnInst>(i)) { ends.push_back(&i); continue; }
+            auto *call = dyn_cast<CallBase>(&i);
+            if (call && (call->isMustTailCall() || call->hasFnAttr(Attribute::ReturnsTwice))) return false;
+            if (call && !isa<CallInst>(call)) return false;
+            if (call && !isa<IntrinsicInst>(call) && !apart(call->getCalledFunction())) syncs.push_back(&i);
+            for (unsigned n = 0; n < i.getNumOperands(); n++) {
+                Value *v = i.getOperand(n);
+                if (!v->getType()->isPointerTy()) continue;
+                int64_t at = place(v);
+                if (at == -1) continue;
+                if (at == -2) return false;
+                if (at < Xmm || at >= Mmx) {
+                    if (auto *m = dyn_cast<MemIntrinsic>(&i); m && at < Mmx) return false;
+                    continue;
+                }
+                uint64_t size = 0;
+                bool writes = false;
+                if (auto *load = dyn_cast<LoadInst>(&i)) size = dl->getTypeStoreSize(load->getType());
+                else if (auto *store = dyn_cast<StoreInst>(&i)) {
+                    if (n != StoreInst::getPointerOperandIndex()) return false;
+                    size = dl->getTypeStoreSize(store->getValueOperand()->getType()); writes = true;
+                } else if (auto *m = dyn_cast<MemIntrinsic>(&i)) {
+                    auto *length = dyn_cast<ConstantInt>(m->getLength());
+                    if (!length || n > 1) return false;
+                    size = length->getZExtValue(); writes = n == 0;
+                } else return false;                        // its address goes elsewhere
+                unsigned k = unsigned(at - Xmm) / 16, inside = unsigned(at - Xmm) % 16;
+                if (inside + size > 16) return false;
+                uses.push_back({&i, n, k, inside});
+                touched[k] = true;
+                written[k] |= writes;
+            }
+        }
+        if (uses.empty()) return false;
+        IRBuilder<> entry(&*f.getEntryBlock().getFirstInsertionPt());
+        Type *type = FixedVectorType::get(entry.getFloatTy(), 4);
+        AllocaInst *own[8] = {};
+        for (unsigned k = 0; k < 8; k++)
+            if (touched[k]) { own[k] = entry.CreateAlloca(type); own[k]->setAlignment(Align(16)); }
+        Value *file = entry.CreateThreadLocalAddress(const_cast<GlobalVariable *>(regs));
+        auto copy = [&](IRBuilder<> &b, unsigned k, bool out) {
+            Value *there = b.CreateConstInBoundsGEP1_64(b.getInt8Ty(), file, Xmm + 16 * k);
+            if (out) b.CreateAlignedStore(b.CreateAlignedLoad(type, own[k], Align(16)), there, Align(16));
+            else b.CreateAlignedStore(b.CreateAlignedLoad(type, there, Align(16)), own[k], Align(16));
+        };
+        for (const Use &u : uses) {
+            IRBuilder<> b(u.at);
+            u.at->setOperand(u.operand, u.inside ? b.CreateConstInBoundsGEP1_64(b.getInt8Ty(), own[u.k], u.inside) : (Value *)own[u.k]);
+        }
+        for (unsigned k = 0; k < 8; k++) if (touched[k]) copy(entry, k, false);
+        for (Instruction *i : syncs) {
+            IRBuilder<> before(i), after(i->getNextNode());
+            for (unsigned k = 0; k < 8; k++) {
+                if (written[k]) copy(before, k, true);
+                if (touched[k]) copy(after, k, false);
+            }
+        }
+        for (Instruction *i : ends) {
+            IRBuilder<> before(i);
+            for (unsigned k = 0; k < 8; k++) if (written[k]) copy(before, k, true);
+        }
+        return true;
+    }
+
+    PreservedAnalyses run(Module &m, ModuleAnalysisManager &)
+    {
+        regs = m.getNamedGlobal("g_regs");
+        dl = &m.getDataLayout();
+        if (!regs) return PreservedAnalyses::all();
+        bool changed = false;
+        for (Function &f : m)
+            if (!f.isDeclaration() && f.getName().starts_with("sub_") && !f.hasFnAttribute(Attribute::Naked) && !f.hasFnAttribute(Attribute::OptimizeNone))
+                changed |= routine(f);
+        return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
+    }
+};
+
 struct GuestRegisters : PassInfoMixin<GuestRegisters> {
     enum { FpStack = offsetof(SandsRegs, g_fp_stack), Xmm = offsetof(SandsRegs, g_xmm), Mmx = offsetof(SandsRegs, g_mm) };
 
@@ -469,6 +604,11 @@ struct FastEntries : PassInfoMixin<FastEntries> {
 
 extern "C" LLVM_ATTRIBUTE_WEAK PassPluginLibraryInfo llvmGetPassPluginInfo() {
     return {LLVM_PLUGIN_API_VERSION, "sands-guest-addr", LLVM_VERSION_STRING, [](PassBuilder &pb) {
+        pb.registerPipelineStartEPCallback([](ModulePassManager &m, OptimizationLevel level) {
+            if (level != OptimizationLevel::O0 && !getenv("SANDS_NO_VECTORS")) m.addPass(GuestVectors());
+        });
+        // For test_guest_addr.py: what the other passes do to code that has had this one.
+        if (getenv("SANDS_ONLY_VECTORS")) return;
         pb.registerOptimizerLastEPCallback([](ModulePassManager &m, OptimizationLevel, ThinOrFullLTOPhase) {
             FunctionPassManager fpm;
             fpm.addPass(GuestRegisters());

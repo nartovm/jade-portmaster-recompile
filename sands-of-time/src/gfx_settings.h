@@ -11,9 +11,9 @@
  *   Character shadows    Shadows                  SANDS_SHADOWS        -1=Auto, 0=Off, 25=25% (64x64), 50=50% (128x128), 100=100% (256x256) (legacy 1 -> 100)
  *   Texture glow         TextureGlow              SANDS_GLOW           -1=Auto, 0=Off, 1=On
  *   Max world tex size   MaxTextureSize           SANDS_TEX_MAX        64, 128, 256, 0=Native
- *   Texture filter       TextureFilter            SANDS_TEX_FILTER     0=Nearest, 1=Bilinear, 2=Trilinear
+ *   Texture filter       TextureFilter            SANDS_TEX_FILTER     1=Bilinear, 2=Trilinear
  *   Mipmaps              Mipmaps                  SANDS_MIPMAPS        0=Off, 1=On
- *   Mip LOD bias (x10)   MipLodBias               SANDS_LOD_BIAS       0 (0.0), 5 (+0.5), 10 (+1.0), 20 (+2.0)
+ *   Mip LOD bias (x10)   DetailDistance (0..3)    SANDS_LOD_BIAS       -20 (-2.0, sharpest) .. 15 (+1.5), steps of 5
  *   Skip draw layers     SkipLayers               SANDS_SKIP_LAYERS    bitmask: 1=add, 2=mul, 4=alpha, 8=atest, 16=blend_noz
  *   FPS counter          ShowFPS                  SANDS_FPS            0=Off, 1=On
  *   Text size (percent)  TextSize                 SANDS_TEXT_SIZE      100 (the title's own), 110, 120, 130, 140
@@ -35,9 +35,9 @@ typedef struct SandsGfxSettings {
     _Atomic int shadows;         /* -1=auto, 0=off, 25, 50, 100 (256x256 shadow map scale) */
     _Atomic int glow;            /* -1=auto, 0=off, 1=on */
     _Atomic int tex_max;         /* 0=native, 64, 128, 256 */
-    _Atomic int tex_filter;      /* 0=nearest, 1=bilinear, 2=trilinear */
+    _Atomic int tex_filter;      /* 1=bilinear, 2=trilinear */
     _Atomic int mipmaps;         /* 0=off, 1=on */
-    _Atomic int lod_bias_x10;    /* 0, 5, 10, 15, 20 */
+    _Atomic int lod_bias_x10;    /* -20..15 in steps of 5 */
     _Atomic int skip_layers;     /* bitmask 0..31 */
     _Atomic int show_fps;        /* 0=off, 1=on */
     _Atomic int text_size;       /* 100..140 percent (text_size.inc) */
@@ -58,8 +58,33 @@ static inline int sands_gfx_clamp_shadows(int v) {
 }
 static inline int sands_gfx_clamp_tri(int v) { return (v >= -1 && v <= 1) ? v : -1; }
 static inline int sands_gfx_clamp_texmax(int v) { return (v == 0 || v == 64 || v == 128 || v == 256) ? v : 0; }
-static inline int sands_gfx_clamp_filter(int v) { return (v >= 0 && v <= 2) ? v : 2; }
-static inline int sands_gfx_clamp_lod(int v) { return v < 0 ? 0 : v > 30 ? 30 : v; }
+static inline int sands_gfx_clamp_filter(int v) { return v == 0 || v == 1 ? 1 : 2; }   /* 0 was Nearest */
+static inline int sands_gfx_clamp_lod(int v) { return v < -20 ? -20 : v > 15 ? 15 : v; }
+
+/* Detail distance: Low, Medium, High, Max, as a shift of the mip level. High is
+ * the title's own choice. Every step keeps its mip chain: without one, as the
+ * old Max was, distant textures shimmer. A sharper level costs the GPU 1-2 ms a
+ * frame, so only a title that needs it has a ladder of its own. */
+#ifndef SANDS_DETAIL_BIAS
+#define SANDS_DETAIL_BIAS { 10, 5, 0, -10 }
+#endif
+static inline int sands_detail_bias(int level)
+{
+    static const int bias[4] = SANDS_DETAIL_BIAS;
+    return bias[level < 0 ? 0 : level > 3 ? 3 : level];
+}
+static inline int sands_detail_level(int b)
+{
+    int i, best = 0;
+    for (i = 1; i < 4; i++) if (abs(sands_detail_bias(i) - b) < abs(sands_detail_bias(best) - b)) best = i;
+    return best;
+}
+/* The level kept in the file, or the nearest to what an older file asked for. */
+static inline int sands_detail_saved(int level, int mipmaps, int old_bias)
+{
+    if (level >= 0) return sands_detail_bias(level);
+    return sands_detail_bias(!mipmaps ? 3 : old_bias >= 15 ? 0 : old_bias >= 5 ? 1 : 2);
+}
 static inline int sands_gfx_clamp_text(int v) { return v < 100 ? 100 : v > 140 ? 140 : v / 10 * 10; }
 
 static inline void sands_gfx_init_defaults(void)
@@ -74,7 +99,7 @@ static inline void sands_gfx_init_defaults(void)
     atomic_store_explicit(&g_sands_gfx.tex_max, 0, memory_order_relaxed);
     atomic_store_explicit(&g_sands_gfx.tex_filter, 2, memory_order_relaxed);
     atomic_store_explicit(&g_sands_gfx.mipmaps, 1, memory_order_relaxed);
-    atomic_store_explicit(&g_sands_gfx.lod_bias_x10, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_sands_gfx.lod_bias_x10, sands_detail_bias(2), memory_order_relaxed);
     atomic_store_explicit(&g_sands_gfx.skip_layers, 0, memory_order_relaxed);
     atomic_store_explicit(&g_sands_gfx.show_fps, 1, memory_order_relaxed);
     atomic_store_explicit(&g_sands_gfx.text_size, 120, memory_order_relaxed);

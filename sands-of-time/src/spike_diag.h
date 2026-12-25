@@ -75,8 +75,18 @@ typedef struct {
 enum { SANDS_SPIKE_LINES = 200 };        /* in one game, unless SANDS_STATS=1 */
 static SandsSpikeDiag s_spike = { .enabled = -1 };
 
+/* For durations: read twice a draw and twice a texture, so on ARM straight
+ * from the counter behind CLOCK_MONOTONIC (24 MHz on the RK3326), without the
+ * library's 60 ns. The two clocks do not share their zero. */
 static inline uint64_t sands_mono_ns(void)
 {
+#if defined(__aarch64__)
+    uint64_t t, hz;
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(t));
+    __asm__("mrs %0, cntfrq_el0" : "=r"(hz));
+    if (__builtin_expect(hz == 24000000, 1)) return t * 125 / 3;
+    if (hz) return t / hz * 1000000000ull + t % hz * 1000000000ull / hz;
+#endif
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;

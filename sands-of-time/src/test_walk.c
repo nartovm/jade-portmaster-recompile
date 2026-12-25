@@ -28,7 +28,13 @@ const float *nv2a_hw_hidden_take(uint32_t *frame) { (void)frame; return NULL; }
 void nv2a_hw_hidden_checked(uint64_t *a, uint64_t *b, uint64_t *c, uint32_t *d) { *a = *b = *c = 0; *d = 0; }
 int sands_verbose(void) { return 0; }
 #include "hidden_title.inc"
+SandsElem nv2a_hw_elems[SANDS_ELEMS];
+SandsTrack g_sands_track, g_sands_heap_track;
 uint8_t nv2a_hw_hidden_glass[SANDS_HID_OBJECTS + 1];
+int nv2a_hw_cull_mode(void) { return 0; }
+float nv2a_hw_cull_maps[8][SANDS_HID_CELLS];
+uint32_t nv2a_hw_cull_saved;
+SandsHidPanes nv2a_hw_hidden_panes[16];
 #include "walk.inc"
 #define M(va) (*(uint32_t *)(g_xbox_mem_offset + (uint32_t)(va)))
 #define F(va) (*(float *)(g_xbox_mem_offset + (uint32_t)(va)))
