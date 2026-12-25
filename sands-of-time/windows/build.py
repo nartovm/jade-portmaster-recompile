@@ -252,6 +252,8 @@ def main(argv):
     print(f'Prince of Persia: The Sands of Time for the R36S, version {(ROOT / "VERSION").read_text().strip()}')
     if not (LOCAL / 'xbox-retail/default.xbe').exists() and shutil.disk_usage(ROOT).free < NEEDED:
         raise Stop('Not enough room: this needs 5 GB on this disk')
+    if os.name == 'nt' and len(str(ROOT)) > 140:
+        raise Stop(f'The path of this folder is too long for Windows:\n{ROOT}\nMove it to a short one, such as C:\\sands')
     say('1/5 Your disc')
     bring_disc(argv[0] if argv else None)
     say('2/5 Translating the game\'s code from x86 to C, a few minutes')
@@ -284,6 +286,11 @@ if __name__ == '__main__':
             os.startfile(folder)
     except Stop as stop:
         print(f'\n{stop}', file=sys.stderr)
+        sys.exit(1)
+    except OSError as error:                # a full disk, a file somebody else holds, a path too long
+        print(f'\nWindows did not allow it: {error}\n'
+              'Is there room on the disk? Is one of these files or folders open in another program?\n'
+              'A short path helps too, such as C:\\sands. Then start build.bat again.', file=sys.stderr)
         sys.exit(1)
     except KeyboardInterrupt:
         sys.exit('\nStopped. Start it again to go on from here.')
