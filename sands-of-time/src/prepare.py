@@ -11,6 +11,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import shutil
 import localize
 import psflags
 import lists
@@ -4277,6 +4278,12 @@ def localize_lifted():
         text = sources.setdefault(rel, (gen / rel).read_text())
         original = localize.extract(text, name)
         local_fn = localize.localize(original, name, safe)
+        # SANDS_PREPARE_TEST=0: a computer that has no compiler for itself, only
+        # the one for the console. The translation is the same everywhere, and
+        # whoever made that kit has run these tests on it.
+        if os.environ.get('SANDS_PREPARE_TEST') == '0':
+            sources[rel] = text.replace(original, localize.ROUND24 + local_fn)
+            continue
         callees = ''.join(localize.extract(find(c), c) for c in safe)
         test = localize.harness(original, local_fn, name, callees,
                                 Path(__file__).with_name(inputs).read_text())
@@ -4415,41 +4422,44 @@ def stage_lift(changed):
     files = {p.relative_to(gen) for p in gen.rglob('*') if p.is_file()}
     repaired, counted, extended_operands = [], [], 0
     for rel in sorted(files):
-        src, dest = gen / rel, stage / rel
+        src, dest, name = gen / rel, stage / rel, rel.as_posix()
         dest.parent.mkdir(parents=True, exist_ok=True)
         if rel.suffix == '.c':
-            result, jumps = splitflags.repair(changed.get(str(rel)) or src.read_text())
+            result, jumps = splitflags.repair(changed.get(name) or src.read_text())
             if jumps:
-                changed[str(rel)] = result
+                changed[name] = result
                 repaired += jumps
-            result, n = extended.repair(changed.get(str(rel)) or src.read_text())
+            result, n = extended.repair(changed.get(name) or src.read_text())
             if n:
-                changed[str(rel)] = result
+                changed[name] = result
                 extended_operands += n
-            result, names = shared_counts.repair(changed.get(str(rel)) or src.read_text())
+            result, names = shared_counts.repair(changed.get(name) or src.read_text())
             if names:
-                changed[str(rel)] = result
+                changed[name] = result
                 counted += names
         # XAPI and D3D are built from the separately patched copies below.
-        if LOCALIZE == '1' and rel.suffix == '.c' and str(rel) not in (XAPI, D3D):
-            text = changed.get(str(rel)) or src.read_text()
+        if LOCALIZE == '1' and rel.suffix == '.c' and name not in (XAPI, D3D):
+            text = changed.get(name) or src.read_text()
             result = optimise(text)
             if result != text:
-                changed[str(rel)] = result
-        if NATIVE and rel.suffix == '.c' and str(rel) not in (XAPI, D3D):
-            text = changed.get(str(rel)) or src.read_text()
+                changed[name] = result
+        if NATIVE and rel.suffix == '.c' and name not in (XAPI, D3D):
+            text = changed.get(name) or src.read_text()
             result = yield_to_native(text)
             if result != text:
-                changed[str(rel)] = result
-        if str(rel) in changed:
-            write_copy(dest, changed[str(rel)].encode())
+                changed[name] = result
+        if name in changed:
+            write_copy(dest, changed[name].encode())
         elif not dest.exists() or dest.stat().st_ino != src.stat().st_ino:
             if dest.exists():
                 dest.unlink()
                 # Restoring a hard link with its old timestamp can leave
                 # Ninja using the object compiled from the modified copy.
                 src.touch()
-            os.link(src, dest)
+            try:
+                os.link(src, dest)
+            except OSError:             # a file system without links
+                shutil.copy2(src, dest)
     splitflags.check_retail(repaired)
     extended.check_retail(extended_operands)
     shared_counts.check_retail(counted)
@@ -4547,7 +4557,7 @@ def stage_fp():
                 continue
             found = remaining.intersection(re.findall(r'^void (sub_[0-9A-F]{8})(?:_gen)?\(void\)\n\{', path.read_text(), re.M))
             if found:
-                units.append(str(path.relative_to(out)))
+                units.append(path.relative_to(out).as_posix())
                 remaining -= found
         if remaining:
             raise ValueError(f'Missing FP functions: {sorted(remaining)}')

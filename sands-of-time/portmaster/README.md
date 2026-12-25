@@ -4,8 +4,9 @@ This port was built on your own computer from the image of your own Xbox disc.
 It contains the game's code and, in `gamedata`, the game's files: keep it to
 yourself.
 
-It needs two sticks, Vulkan and Wayland, and 1 GB of memory. It was made for
-the R36S with Arch R 3.2.0 and has not been tried anywhere else. The file
+It needs Vulkan from Arm's Mali driver, a Wayland desktop, PulseAudio or
+PipeWire, glibc 2.38, two sticks and 1 GB of memory. It was made for the R36S
+with Arch R 3.2.0 and has not been tried anywhere else. The file
 `VERSION` says which one this is.
 
 Your saves and settings are in `sandsoftime/conf`. An update leaves them alone.

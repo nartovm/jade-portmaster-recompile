@@ -1,0 +1,26 @@
+Prince of Persia: The Sands of Time for the R36S, built on Windows
+==================================================================
+
+You need
+  - the image of your own Xbox disc, American release, one .iso of
+    7 825 162 240 bytes. It is not here and nobody here will tell you
+    where to find one.
+  - Windows 10 or 11, 64 bits, 4 GB of memory, 5 GB of free space.
+
+What to do
+  1. Unpack the whole archive into a folder of its own.
+  2. Put the .iso beside build.bat and start build.bat,
+     or drag the .iso onto build.bat.
+  3. Wait some ten minutes. At the end a folder opens.
+  4. Copy what is in it into the folder "ports" on the card of the
+     console, and start the game from Ports.
+
+Nothing is installed, nothing is sent anywhere. If it stops halfway, start
+it again: it goes on from there. To begin anew delete the folders
+local\lift, local\windows-build and local\linux-src.
+
+What you have made has the game in it. It is for your own console and for
+nobody else: do not share it.
+
+What is here and whose it is: PROVENANCE.md and LICENSES. The compiler is
+LLVM 21.1.8 as built by MSYS2, with its licences in compiler\licenses.

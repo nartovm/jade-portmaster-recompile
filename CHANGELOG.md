@@ -5,8 +5,9 @@
 The first public version. Only *The Sands of Time* can be built; *Warrior Within*
 and *The Two Thrones* have a folder each and nothing in it yet.
 
-- One command from the image of your own Xbox disc to a PortMaster port, on
-  Ubuntu 26.04 or in a container on any other Linux.
+- One command from the image of your own Xbox disc to a PortMaster port: on Windows
+  with an archive that has everything in it but the game, on Ubuntu 26.04, or in a
+  container on any other Linux. All three make the same program, to the byte.
 - 640×480 with full glow and shadows, 28 to 59 frames a second depending on the
   room, on an R36S with Arch R 3.2.0 and a small heat sink.
 - Objects behind walls, off the screen or turned away are left out before the game

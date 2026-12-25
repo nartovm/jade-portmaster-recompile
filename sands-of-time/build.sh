@@ -91,12 +91,12 @@ say "8/8 Compiling for the console"
 # How often each function ran on the console: the compiler lays out the code by
 # it, for some 6 % more frames. toolchain/pgo.sh measures a new one.
 profile=$PWD/local/pgo/sands.profdata
-if [[ ! -s $profile ]]; then
-    mkdir -p local/pgo
-    xz -dc src/sands.profdata.xz >"$profile.part"
-    mv "$profile.part" "$profile"
-fi
+mkdir -p local/pgo
+xz -dc src/sands.profdata.xz >"$profile.part"
+# A newer one than the last build had: everything is compiled again.
+if cmp -s "$profile.part" "$profile"; then rm "$profile.part"
+else mv "$profile.part" "$profile"; rm -rf local/game-build/CMakeFiles/{lifted,sands}.dir; fi
 SANDS_PGO=use SANDS_PGO_DATA=$profile bash toolchain/game.sh >local/game.log 2>&1 || { grep -m5 -A4 error local/game.log || tail -20 local/game.log; die "The log is in local/game.log"; }
 
 say "Done"
-bash toolchain/package.sh
+python3 toolchain/package.py

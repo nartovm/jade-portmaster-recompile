@@ -1,4 +1,5 @@
 # What a build makes: the game in it is not ours to share.
 local/
 dist/
+dist-kit/
 __pycache__/

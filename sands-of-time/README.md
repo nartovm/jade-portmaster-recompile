@@ -37,37 +37,74 @@ drive; this project does not help with that.
 
 | System | |
 |---|---|
-| Ubuntu 26.04, x86-64 | works, with `build.sh` or in a container |
-| Any other Linux, x86-64 | works in a container, with `build-docker.sh`. Tried with Docker; Podman should do |
-| Windows 10 and 11 | not by itself. WSL 2 with Ubuntu 26.04 inside, or with Docker, should do; nobody has tried yet |
+| Windows 10 and 11, 64 bits | [an archive with everything in it](#on-windows): put your disc image beside `build.bat` and start it. 4 GB of memory, 5 GB of disk space |
+| Ubuntu 26.04, x86-64 | `build.sh`, or in a container. 16 GB of disk space, a 2 GB download |
+| Any other Linux, x86-64 | in a container, with `build-docker.sh`. Tried with Docker; Podman should do |
 | macOS | no |
 | Any computer with an ARM processor | no: the shader compiler the build downloads is made for x86-64 only |
 
-16 GB of disk space besides the image, and memory: the build uses as many cores
-as there are 1.5 GB pieces of it. It downloads about 2 GB.
+On Linux the build uses as many cores as there are 1.5 GB pieces of memory.
 
 ### The console
 
-| Console and system | |
+The port needs four things from the system of the console. Popular systems for the
+R36S have some of them; Arch R 3.2.0 has all four.
+
+| What it needs | Why |
 |---|---|
-| R36S (RK3326, 1 GB) with [Arch R 3.2.0](https://github.com/archr-linux/Arch-R/releases/tag/v3.2.0), the image for original consoles | **works**: this is what the port was made on |
-| The same with a later Arch R | not tried. The parts it needs should still be there |
-| Arch R before 3.2.0 | no: its Mali driver has no Vulkan yet |
-| Arch R with the GPU driver set to *Panfrost* | not tried and not expected to work. Leave *Settings → System → GPU driver* at *libmali*, as it comes |
-| ArkOS | no: it is built on Ubuntu 19.10, whose C library is too old. The port needs glibc 2.38 |
-| dArkOS, ROCKNIX, muOS, Knulli and others | not tried. The port needs all of the list below |
-| Clones of the R36S and other consoles | not tried. Those with another chip need other system libraries than the build takes |
+| **Vulkan** from Arm's own driver for the Mali-G31, version g29p1 | the whole picture is made with it. OpenGL ES is on every system, but the port does not use it |
+| **A Wayland desktop** | the port gives its pictures to one. Systems without a desktop let a program draw on the screen directly (KMS/DRM); this version of the port cannot |
+| **PulseAudio**, or PipeWire in its place | the sound goes there. Plain ALSA is not enough yet |
+| **glibc 2.38** or newer | the C library the port is linked against |
 
-What the port needs from a system, if you want to try another one:
+And PortMaster, two sticks, a 640×480 screen and 1 GB of memory.
 
-- Vulkan from Arm's own driver for the Mali-G31, version g29p1 in Arch R 3.2.0
-- a Wayland desktop: the launcher asks SDL for nothing else
-- glibc 2.38 or newer, and PulseAudio or something that speaks its language
-- PortMaster, two sticks, a 640×480 screen, 1 GB of memory
+| System | Vulkan | Wayland | Sound | glibc | |
+|---|---|---|---|---|---|
+| [Arch R 3.2.0](https://github.com/archr-linux/Arch-R/releases/tag/v3.2.0) for original consoles, GPU driver *libmali* | yes | yes | yes | yes | **works**: the port was made on it |
+| [ROCKNIX](https://github.com/ROCKNIX/distribution) from 2 December 2026, GPU driver *libmali* | yes, the same g29p1 | yes | should be | yes | not tried, and the likeliest to work: everything seems to be there |
+| [dArkOS4Clone](https://github.com/lcdyk0517/arkos4clone) from November 2026, kernel 5.10 | yes, the same g29p1 | no | ALSA | yes | not yet: the port has to learn KMS/DRM and ALSA first |
+| [dArkOS](https://github.com/christianhaitian/dArkOS) and its versions for the R36S, kernel 4.4 | not on this chip | no | ALSA | yes | no: as above, and there is no Vulkan. A system with kernel 5.10 can bring it |
+| [ArkOS for the R36S](https://github.com/AeolusUX/ArkOS-R3XS) | no | no | ALSA | 2.30 | no: all four are missing |
+| [AmberELEC](https://github.com/AmberELEC/AmberELEC) | no | no | not looked at | yes | no |
+
+Only the first line was tried on a console. The others come from the sources and
+release notes of those systems, read on 25 December 2026, and they change quickly.
+If you try one, please say in an issue how it went.
+
+- **What is ours to do:** drawing without a desktop and sound through ALSA. SDL can do
+  both; the changes this port makes to SDL for its speed were only written for
+  Wayland and have to follow.
+- **What only the system can do:** Vulkan. Arm's driver comes as a finished file that
+  has to match the driver in the kernel, so a port cannot bring its own.
+- *Panfrost*, the free driver, is a different one with an experimental Vulkan. Arch R lets
+  you choose it in *Settings → System → GPU driver*; not tried, stay with *libmali*.
+- Clones of the R36S and other consoles have not been tried either. The build takes
+  its system libraries for the RK3326 with Arch R.
 
 ## Build it
 
-Anywhere with Docker or Podman:
+### On Windows
+
+1. Download `sands-of-time-0.8-windows.zip` from the *Releases* of this repository
+   and unpack all of it into a folder of its own.
+2. Put your disc image into that folder and start `build.bat`, or drag the image onto
+   `build.bat`.
+3. After some ten minutes a folder opens. What is in it goes into `roms/ports` on the card.
+
+The archive has everything the build needs, 89 MB: the parts of the port that have
+nothing to do with the disc, already built, a compiler and Python. Nothing is
+installed, nothing is downloaded, and nothing leaves your computer. **The game is not
+in it**: its code is translated and compiled on your computer, from your disc. If the
+build stops, start it again: it goes on from where it was.
+
+Windows may warn about a program from the internet, as nobody has signed it: *More
+info*, *Run anyway*. You can make the same archive yourself on Linux, with
+`toolchain/make-kit.py` after a build.
+
+### On Linux
+
+With Docker or Podman:
 
 ```sh
 ./build-docker.sh "/path/to/your disc.iso"
@@ -89,18 +126,17 @@ The build goes through eight steps and says which one it is at. If one fails, ru
 it again: finished steps are not repeated. Everything stays in this folder; nothing
 is installed on the computer.
 
-**Is it the same program?** Everything the build downloads is checked by hash or
-comes from Ubuntu's archive as it was on 25 December 2026, so in the container
-everybody gets the same program from the same disc. These are the SHA-256 sums of
-the two files in `dist/ports/sandsoftime` for version 0.8:
+**Is it the same program?** From the same disc everybody gets the same program, to the
+byte, on Windows and in the container on Linux. The build prints the SHA-256 sums
+of the two files in `dist/ports/sandsoftime`. For version 0.8 they are:
 
 ```
-sands.aarch64   178923e7be5fec4ab0a3dddf390978ce1a3362eb0e9c197ed3ccfc77434a8b5d
+sands.aarch64   16cb27ba2c2ee1aa8c666a59cf669e94bd37ba5e1aa5a013095b92959ca6c9e5
 libSDL3.so.0    26ffa3c2c2db2166c6d1dd67416870f4eb2efba863ee8be5756b0e4c265431a0
 ```
 
-Without a container the sums were the same on Ubuntu 26.04 with Clang 21.1.8. With
-another version of the compiler they will differ, and the port can still be right.
+On Ubuntu 26.04 without a container they are the same as long as its Clang is 21.1.8.
+With another version of the compiler they will differ, and the port can still be right.
 
 The result is in `dist/`:
 
@@ -228,12 +264,18 @@ does not cut speech.
    checks that the text it replaces is there exactly as expected.
 5. `toolchain/game.sh` compiles it all with Clang 21 and the profile in
    `src/sands.profdata.xz`, which only holds how often each function ran.
-6. `toolchain/package.sh` makes the PortMaster port.
+6. `toolchain/package.py` makes the PortMaster port.
+
+`toolchain/make-kit.py` packs the archive for Windows out of such a build. Steps 1, 3
+and 4 and the compiling of the translated game then happen on Windows
+(`windows/build.py`), the rest comes ready. Before the archive is written,
+`toolchain/check-kit.py` compares every file in it with the whole disc.
 
 | Folder | |
 |---|---|
 | `src/` | the port: runtime, graphics, sound, compiler passes, and a test next to each part |
-| `toolchain/` | scripts that download, build, test and install |
+| `toolchain/` | scripts that download, build, test, install and make the archive for Windows |
+| `windows/` | what runs on Windows |
 | `tools/` | the disc importer |
 | `portmaster/` | the launcher and what PortMaster wants to know |
 | `local/`, `dist/` | what a build makes; both contain the game and stay out of git |

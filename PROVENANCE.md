@@ -63,6 +63,29 @@ The game draws its logo and its letters from your disc. The console redraws both
 at twice the size from the disc's own pictures (`src/ui_sheet.h`); the result
 stays on the console, in the folder with your saves.
 
+## In the archive for Windows
+
+`sands-of-time-0.8-windows.zip` is not in this repository but in its *Releases*.
+It holds what the repository holds, and besides:
+
+| What | Whose | Licence |
+|---|---|---|
+| The parts of the port that do not depend on the disc, compiled: `engine/lib`, `engine/libSDL3.so.0` | this project, rePOP, xboxrecomp, xemu, SDL, Khronos: see above | the same as their sources, which the tables above name |
+| The files of rePOP and xboxrecomp that the build reads, unchanged: `local/deps/upstream` | reSOT contributors; sp00nz; xemu for the sound chip | MIT, LGPL 2.1 or later |
+| Names of functions in the console's system libraries, without the functions: `engine/system` | facts about them, written for this project | MIT |
+| Headers and start-up code of the GNU C library 2.43, headers of Linux 7.0 and start-up code of GCC 15.2, from Ubuntu: `engine/include/linux`, five files in `engine/lib` | their authors | LGPL 2.1 or later; GPL 2 with the system call note; GPL 3 with the runtime exception |
+| LLVM 21.1.8 with Clang and LLD as MSYS2 builds them, and four small libraries it needs: `compiler/` | their authors | Apache 2.0 with the LLVM exception, zlib, BSD, MIT |
+| Python 3.14.11 and Capstone 5.0.6: `python/`, `local/deps/py` | Python Software Foundation; Nguyen Anh Quynh and others | PSF, BSD |
+
+`engine/licenses` and `compiler/licenses` have the texts and say where the sources are.
+
+**The game is not in it.** `toolchain/make-kit.py` takes files by name. Then
+`toolchain/check-kit.py` compares every byte of the archive with the program on the
+disc, 47 bytes in a row being enough to stop it, and with the disc's other files,
+4 KB in a row. Sixteen pieces do agree, and all are what everybody has: the table of
+CRC-32, the constants of MD5, the names of the months. Each is listed there with
+the reason.
+
 ## Names
 
 *Prince of Persia* and *The Sands of Time* are trademarks of Ubisoft

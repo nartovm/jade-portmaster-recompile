@@ -23,8 +23,8 @@ we wrote to make it run well on four small cores and 1 GB of memory.
 | | Works | Does not |
 |---|---|---|
 | **Disc** | The American Xbox release (NTSC-U) of *The Sands of Time*, as an image of the whole disc | Other regions, other platforms, images with parts cut out. The scripts check and stop |
-| **Computer** | Linux on an x86-64 processor: Ubuntu 26.04 directly, any other in a container (Docker) | Windows and macOS by themselves; computers with an ARM processor |
-| **Console** | R36S (RK3326, 1 GB) with **Arch R 3.2.0** | ArkOS: its C library is too old. Anything without Vulkan and Wayland. Other systems and other consoles have not been tried |
+| **Computer** | Windows 10 and 11: an archive with everything in it. Linux on an x86-64 processor: Ubuntu 26.04 directly, any other in a container (Docker) | macOS; computers with an ARM processor |
+| **Console** | R36S (RK3326, 1 GB) with **Arch R 3.2.0** | ArkOS and dArkOS: they have no Vulkan for this chip or no Wayland desktop. ROCKNIX seems to have everything, but nobody has tried. [System by system](sands-of-time/README.md#the-console) |
 
 The [page of the game](sands-of-time/README.md#what-you-need) has the details and the
 reasons.
@@ -36,9 +36,12 @@ flowchart LR
     disc["Image of your Xbox disc"] --> build
     here["This repository:<br>scripts and our own code"] --> build
     net["rePOP, SDL, compilers<br>(downloaded, checked by hash)"] --> build
-    build["One command<br>on your Linux PC"] --> ports["dist/ports"]
+    build["One command<br>on your PC"] --> ports["dist/ports"]
     ports -->|card reader or network| console["Ports menu of the console"]
 ```
+
+**On Windows** download the archive for Windows from the *Releases* of this repository,
+unpack it, put your disc image beside `build.bat` and start it. **On Linux:**
 
 ```sh
 git clone <this repository>
@@ -47,7 +50,8 @@ cd prince-of-persia-portmaster-recompile/sands-of-time
 ./build.sh "/path/to/your disc.iso"            # or this one, on Ubuntu 26.04
 ```
 
-Then copy what is in `dist/ports` into `roms/ports` on the card. The
+Then copy what is in `dist/ports` into `roms/ports` on the card. On Windows it takes
+some ten minutes, and the folder opens by itself. The
 [page of the game](sands-of-time/README.md) says what you need, how to install
 over the network, and what to expect. [CHANGELOG.md](CHANGELOG.md) says what is
 new.

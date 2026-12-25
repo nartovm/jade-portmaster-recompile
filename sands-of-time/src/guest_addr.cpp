@@ -534,6 +534,30 @@ struct FastEntries : PassInfoMixin<FastEntries> {
         b.CreateUnreachable();
     }
 
+    // The profile knows an indirect call's targets by the hashes of their names. That of sub_X
+    // now fits two functions, as the compiler leaves out what follows a dot, and which one it
+    // took for the order of the code was up to the sorting of the C++ library. It is sub_X.r.
+    static void profiled(Module &m, const SmallSetVector<Function *, 32> &fast)
+    {
+        LLVMContext &c = m.getContext();
+        DenseMap<uint64_t, uint64_t> names;
+        auto hash = [](StringRef name) { return GlobalValue::getGUIDAssumingExternalLinkage(name); };
+        for (Function *f : fast) names[hash(f->getName().drop_back(2))] = hash(f->getName());
+        for (Function &f : m)
+            for (Instruction &i : instructions(f)) {
+                auto *call = dyn_cast<CallBase>(&i);
+                MDNode *seen = call && call->isIndirectCall() ? call->getMetadata(LLVMContext::MD_prof) : nullptr;
+                auto *kind = seen && seen->getNumOperands() > 4 ? dyn_cast<MDString>(seen->getOperand(0)) : nullptr;
+                if (!kind || kind->getString() != "VP") continue;
+                SmallVector<Metadata *, 16> now(seen->operands());
+                for (unsigned k = 3; k + 1 < now.size(); k += 2)
+                    if (auto *name = mdconst::dyn_extract<ConstantInt>(now[k]))
+                        if (auto at = names.find(name->getZExtValue()); at != names.end())
+                            now[k] = ConstantAsMetadata::get(ConstantInt::get(name->getType(), at->second));
+                call->setMetadata(LLVMContext::MD_prof, MDNode::get(c, now));
+            }
+    }
+
     PreservedAnalyses run(Module &m, ModuleAnalysisManager &)
     {
         GlobalVariable *regs = m.getNamedGlobal("g_regs"), *offset = m.getNamedGlobal("g_xbox_mem_offset");
@@ -597,6 +621,7 @@ struct FastEntries : PassInfoMixin<FastEntries> {
                 }
             }
         }
+        profiled(m, fast);
         return PreservedAnalyses::none();
     }
 };

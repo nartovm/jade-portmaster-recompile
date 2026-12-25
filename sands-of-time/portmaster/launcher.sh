@@ -15,22 +15,38 @@ mkdir -p conf
 > log.txt && exec > >(tee log.txt) 2>&1
 echo "The Sands of Time for PortMaster, version $(cat VERSION 2>/dev/null)"
 
+stop() {
+  echo "$1"
+  pm_message "$1"
+  sleep 10
+  pm_finish
+  exit 1
+}
+
 missing=
 for file in default.xbe prince.bf shaders.bin MEDIA SOUND VIDEO; do
   [ -e "gamedata/$file" ] || missing="$missing $file"
 done
-if [ -n "$missing" ]; then
-  pm_message "The files of your Xbox disc go into ports/sandsoftime/gamedata. Not there yet:$missing"
-  sleep 10
-  pm_finish
-  exit 1
+[ -z "$missing" ] || stop "The files of your Xbox disc go into ports/sandsoftime/gamedata. Not there yet:$missing"
+
+# What this port cannot do without, and not every system has.
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/0-runtime-dir} WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-1}
+if [ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; then
+  desktop=
+  for socket in "$XDG_RUNTIME_DIR"/wayland-[0-9] /run/*-runtime-dir/wayland-[0-9] /run/user/*/wayland-[0-9]; do
+    [ -S "$socket" ] && desktop=$socket && break
+  done
+  [ -n "$desktop" ] || stop "This port needs a system with a Wayland desktop, such as Arch R 3.2.0. There is none here."
+  export XDG_RUNTIME_DIR=${desktop%/*} WAYLAND_DISPLAY=${desktop##*/}
 fi
+vulkan=
+for lib in /usr/lib /usr/lib64 /usr/lib/aarch64-linux-gnu /usr/local/lib; do [ -e "$lib/libvulkan.so.1" ] && vulkan=1; done
+[ -n "$vulkan" ] || stop "This port needs Vulkan, and this system has none."
 
 # The system's own libraries: PortMaster also brings older ones for older ports.
 export LD_LIBRARY_PATH="$GAMEDIR/libs.${DEVICE_ARCH}:/usr/lib"
 export SDL_GAMECONTROLLERCONFIG="$sdl_controllerconfig"
 export SDL_VIDEO_DRIVER=wayland SDL_AUDIO_DRIVER=pulseaudio,dummy
-export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/0-runtime-dir} WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-1}
 # The picture is shown and the game computed side by side, vertices go to the GPU.
 export RECOMP_HW_ASPECT=4:3 SANDS_ASYNC_PRESENT=1 RESOT_DEFER_PRESENT=1 RESOT_NATIVE_CPU_VSH=0 RECOMP_KERNEL_LOG_BUDGET=0
 # No frame counter until it is asked for: L3 + R3, or Port Settings, Graphics.

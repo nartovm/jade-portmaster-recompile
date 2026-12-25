@@ -12,7 +12,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parent
-TEXT = {'.py', '.sh', '.c', '.h', '.inc', '.cpp', '.hlsl', '.cmake', '.txt', '.md', '.patch', '.json', '.xml', '.toml', '.ini', '.svg'}
+TEXT = {'.py', '.sh', '.c', '.h', '.inc', '.cpp', '.hlsl', '.cmake', '.txt', '.md', '.patch', '.json', '.xml', '.toml', '.ini', '.svg', '.bat', '.sums'}
 NAMES = {'.gitignore', '.gitattributes', 'pre-commit', 'LICENSE', 'Dockerfile', 'VERSION'}
 # How often each function of the game ran on the console: names and numbers.
 BINARY = {'sands-of-time/src/sands.profdata.xz'}
