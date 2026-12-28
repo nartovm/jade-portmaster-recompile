@@ -131,7 +131,7 @@ byte, on Windows and in the container on Linux. The build prints the SHA-256 sum
 of the two files in `dist/ports/sandsoftime`. For version 0.8 they are:
 
 ```
-sands.aarch64   7cd438ae4af8f78a549d6b363e53c3e3d21dbb2c50ad4504e9a8c7318b29a320
+sands.aarch64   d6c238e1eb1675e270019efbb8e72a92192e8430ca5013f36c4fceaaa12d360f
 libSDL3.so.0    26ffa3c2c2db2166c6d1dd67416870f4eb2efba863ee8be5756b0e4c265431a0
 ```
 
@@ -191,10 +191,10 @@ and settings are in `sandsoftime/conf`, and an update leaves them alone.
 - *Port Settings → Graphics* has the frame limit, resolution, glow, shadows,
   texture size and filter, and the size of the text, 100 to 140 %. Left and
   Right change a line.
-- A room you enter for the first time can stop the picture for a moment: that is
-  when its shaders are compiled. The port remembers them, and every later start has
-  them ready before the title, in a second or two. After new firmware the same list
-  takes a minute and a half once, with a counter on the screen; B skips it.
+- The first start prepares about 1200 shaders before the title: under two minutes,
+  with a counter on the screen. Let it finish; skipping it with B means stops in play.
+  Every later start has them ready in a second or two, until the console gets new
+  firmware. A rare shader that is not in the list is still compiled when it is needed.
 
 ## What was done
 

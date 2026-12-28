@@ -270,19 +270,55 @@ static void sands_recipe_one(uint32_t id, const uint32_t *ins, uint32_t count, v
     sands_recipe_match(ctx, words, count);
 }
 
+/* The list with every program that can be had without the title. */
+static SandsRecipe *sands_recipe_known(int assembled)
+{
+    extern const char *xbox_path_get_game_dir(void);
+    extern int resot_path_kind(const char *, const char *, char *, size_t);
+    char path[2048];
+    /* A damaged generator key can still look like a valid table entry. */
+    if (sizeof sands_recipe_data % 4 ||
+        sands_warm_hash(sands_recipe_data, sizeof sands_recipe_data) != SANDS_RECIPE_SUM) return NULL;
+    SandsRecipe *r = sands_recipe_open(sands_recipe_data, sizeof sands_recipe_data);
+    if (!r) return NULL;
+    if (resot_path_kind(xbox_path_get_game_dir(), "shaders.bin", path, sizeof path) == 1)
+        sands_shaders_bin_load(path, sands_recipe_one, r);
+    if (assembled) sands_vsh_assembled(sands_recipe_one, r, 0);
+    return r;
+}
+static SDL_SpinLock sands_recipe_lock;      /* both threads pack with one interpreter */
+static void sands_recipe_enter(void) { while (!SDL_TryLockSpinlock(&sands_recipe_lock)) SDL_Delay(1); }
+
 #ifdef NV097_RESOT_DIRECT_RECIPE
 /* Ownership goes to the game thread for the generator, then back to the
  * executor with one command in the ring. Neither waits for the other. */
 static SandsRecipe *sands_to_make, *sands_made;
+static int sands_recipe_was_read;           /* under the lock */
 int sands_warm_generate(void (*make)(uint32_t))
 {
+    const char *e = getenv("SANDS_WARM_SEED"), *cache = getenv("SANDS_VSH_CACHE");
+    if ((e && *e == '0') || (cache && *cache == '0')) return 0;
+    sands_recipe_enter();
     SandsRecipe *r = __atomic_exchange_n(&sands_to_make, NULL, __ATOMIC_ACQUIRE);
-    if (!r) return 0;
+    /* The title asks for its first program seconds before its first picture
+     * starts the executor. What is made now is in the file when the list is
+     * read, and the picture of prepare.h counts all of it. */
+    int early = !r && !sands_recipe_was_read;
+    if (early) r = sands_recipe_known(1);
+    if (!r) {
+        SDL_UnlockSpinlock(&sands_recipe_lock);
+        return 0;
+    }
     for (uint32_t i = 0; i < r->programs; i++) {
         const SandsRecipeName *missing = sands_recipe_missing(r, i);
         if (missing && missing->key != UINT32_MAX) make(missing->key);
     }
     sands_vsh_assembled(sands_recipe_one, r, 1);
+    SDL_UnlockSpinlock(&sands_recipe_lock);
+    if (early) {
+        free(r);
+        return 0;
+    }
     __atomic_store_n(&sands_made, r, __ATOMIC_RELEASE);
     return 1;
 }
@@ -308,20 +344,16 @@ static void sands_warm_generated(void)
 
 static void sands_warm_known(void)
 {
-    extern const char *xbox_path_get_game_dir(void);
-    extern int resot_path_kind(const char *, const char *, char *, size_t);
-    char path[2048];
     const char *e = getenv("SANDS_WARM_SEED"), *cache = getenv("SANDS_VSH_CACHE");
-    if (e && *e == '0') return;
-    /* A damaged generator key can still look like a valid table entry. */
-    if (sizeof sands_recipe_data % 4 ||
-        sands_warm_hash(sands_recipe_data, sizeof sands_recipe_data) != SANDS_RECIPE_SUM) return;
-    SandsRecipe *r = sands_recipe_open(sands_recipe_data, sizeof sands_recipe_data);
-    if (!r) return;
-    if (resot_path_kind(xbox_path_get_game_dir(), "shaders.bin", path, sizeof path) == 1)
-        sands_shaders_bin_load(path, sands_recipe_one, r);
     int assembled = !(cache && *cache == '0');
-    if (assembled) sands_vsh_assembled(sands_recipe_one, r, 0);
+    if (e && *e == '0') return;
+    sands_recipe_enter();
+    SandsRecipe *r = sands_recipe_known(assembled);
+#ifdef NV097_RESOT_DIRECT_RECIPE
+    sands_recipe_was_read = 1;
+#endif
+    SDL_UnlockSpinlock(&sands_recipe_lock);
+    if (!r) return;
     unsigned before = sands_warm.queued;
     sands_warm.maps = 1;
     unsigned draws = sands_recipe_visit(r, sands_warm_restore);
