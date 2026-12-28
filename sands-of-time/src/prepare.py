@@ -2,6 +2,8 @@
 import actors
 import apu
 import compact
+import depth_offset
+import track_open
 import direct
 import direct3d
 import expand
@@ -16,9 +18,11 @@ import localize
 import psflags
 import lists
 import water
+import warm_seed
 import moving
 import sse
 import mesh
+import pace
 import pcpool
 import polls
 import quiet
@@ -1760,13 +1764,22 @@ def add_prewarm(text):
     # Preserve the e53c92c identifiers across unrelated renderer changes.
     # Bump for incompatible packed instruction or PSO layout changes.
     journal = {'e033b6d8': 'e1ec7c21', '753c58b1': '5870f02a'}[digest[:8].lower()]
-    for name in ('prewarm.h', 'prewarm.inc', 'shaders_bin.h', 'prepare.h', 'prepare_font.h'):
+    for name in ('prewarm.h', 'depth_offset.h', 'shaders_bin.h', 'prepare.h', 'prepare_font.h'):
         data = Path(__file__).with_name(name).read_bytes()
         emit(kernel / name, data)
     # Merged on the host from consoles' journals, not in the repository.
+    source = Path(__file__).with_name('prewarm.inc').read_bytes()
     seed = local / 'pgo/pipelines.seed'
+    extra = local / 'pgo/pipelines-extra.seed'
     if seed.exists():
-        emit(kernel / 'warm_seed.bin', seed.read_bytes())
+        data = seed.read_bytes()
+        if extra.exists():
+            source = f'#define SANDS_WARM_BASE_BYTES {len(data)}u\n'.encode() + source
+            data = warm_seed.extend(data, extra.read_bytes())
+        emit(kernel / 'warm_seed.bin', data)
+    else:
+        (out / kernel / 'warm_seed.bin').unlink(missing_ok=True)
+    emit(kernel / 'prewarm.inc', source)
     # The title's own vertex programs, assembled beforehand (vsh_table.py).
     programs = local / 'pgo/vertex-programs.bin'
     if programs.exists():
@@ -3646,7 +3659,7 @@ void sub_000E0EF0(void)
             emit(src.relative_to(up).with_name('scenes.inc'), Path(__file__).with_name('scenes.inc').read_bytes())
             for name in ('polls.inc', 'd3d.inc', 'kept.h', 'records.h', 'wave.inc', 'grains.inc', 'mesh.inc', 'mesh.h', 'lights.inc', 'water.inc'):
                 emit(src.relative_to(up).with_name(name), Path(__file__).with_name(name).read_bytes())
-            data = data + b'\n#include "scenes.inc"\n#include "polls.inc"\n#include "wave.inc"\n#include "grains.inc"\n#include "mesh.inc"\n#include "lights.inc"\n#include "water.inc"\n' + b'''
+            data = data + b'\n#include "scenes.inc"\n#include "polls.inc"\n#include "wave.inc"\n#include "grains.inc"\n#include "mesh.inc"\n#include "lights.inc"\n#include "water.inc"\n' + pace.text('sot').encode() + b'''
 extern void sub_0036B810(void);
 extern void sub_0036C990(void);
 static void sands_movie_black(void)
@@ -3735,7 +3748,7 @@ void sub_003CDD97(void)
             text = replace(text, first, last).replace(last, '')
             data = text.replace(match, match + '    return 0; /* Sands: the letters on the disc */\n').encode()
         if src.name == 'nv2a_pb_exec.c':
-            data = direct.methods(hidden.decoder(direct.indices(hotpaths.texture_registers(data.decode())))).encode()
+            data = depth_offset.execute(direct.methods(hidden.decoder(direct.indices(hotpaths.texture_registers(data.decode()))))).encode()
             # RE-SoT: fixed-size copies inline on Cortex-A35, including the
             # 12-byte float3 case. Never read an unused fourth component.
             # Also replace 4x fdiv/255 in fetch_planned with a bit-exact LUT
@@ -3895,7 +3908,7 @@ void sub_003CDD97(void)
             for name in ('discard.h', 'followup.inc', 'late_pass.inc', 'fast_ps.h', 'fast_ps.inc', 'border.h', 'border.inc', 'composite.inc', 'screen_copy.h', 'screen_copy.inc', 'level.h', 'level.inc', 'hidden.h', 'hidden.inc', 'ui_sheet.h', 'ui_sheet.inc', 'faint.h', 'faint.inc', 'cull.h', 'cull.inc', 'elems.h', 'textrack.inc', 'ps_flags.h'):
                 emit(src.parent.relative_to(up) / name, Path(__file__).with_name(name).read_bytes())
             emit(src.parent.relative_to(up) / 'compact.h', Path(__file__).with_name('compact.h').read_bytes())
-            data = compact.native(hotpaths.small_programs(hotpaths.textures(hotpaths.uniforms(text)))).encode()
+            data = depth_offset.native(compact.native(hotpaths.small_programs(hotpaths.textures(hotpaths.uniforms(text))))).encode()
         if src.name == 'target.h' and sub == target:
             data = re.sub(rb'(#define RESOT_XBE_SHA256\s+")[0-9A-F]{64}',rb'\g<1>'+digest.encode(),data)
         if src.name == 'input_android.c':
@@ -3939,10 +3952,10 @@ void sub_003CDD97(void)
                 raise ValueError('Unexpected EFLAGS definition')
             data = data.replace(eflags, b'/* g_recomp_eflags: in the guest register file (sands_regs.inc). */\n')
         if src.name == 'kernel_bridge.c':
-            data = polls.timers(direct.protect(followup.bridge(data.decode()))).encode()
+            data = track_open.bridge(polls.timers(direct.protect(followup.bridge(data.decode())))).encode()
             emit(src.relative_to(up).with_name('timer_wait.h'), Path(__file__).with_name('timer_wait.h').read_bytes())
         if src.name == 'xbox_memory_layout.c':
-            data = add_kick_history(add_register_file(data.decode())).encode()
+            data = track_open.layout(add_kick_history(add_register_file(data.decode()))).encode()
         if src.name == 'apu_vp.c':
             base = apu.add_apu_vp_fast(data.decode())
             data = (apu.optimize(base) if apu_fast else base).encode()
@@ -3962,7 +3975,7 @@ void sub_003CDD97(void)
                                 b'    SandsTracked track;       /* Sands: whether its pages are closed (writetrack.h) */\n')
             data = data.replace(b'typedef struct {\n    ResotGeometryKey key;', b'#include "writetrack.h"\ntypedef struct {\n    ResotGeometryKey key;', 1)
         if src.name == 'nv2a_direct.inc':
-            data = direct.state(direct.optimize(add_direct_payload(data.decode()))).encode()
+            data = depth_offset.direct_inc(direct.state(direct.optimize(add_direct_payload(data.decode())))).encode()
         if src.name == 'kernel_file.c':
             # read() cannot store into pages closed by writetrack.h.
             old = b'    ssize_t n = read(fd, Buffer, Length);\n'
@@ -4313,6 +4326,9 @@ def localize_lifted():
                     ('unsorted/unsorted_0002.c', 'sub_00045980'),
                     ('unsorted/unsorted_0000.c', 'sub_0002FA00'),
                     ('unsorted/unsorted_0014.c', 'sub_003080C0'),
+                    ('unsorted/unsorted_0007.c', 'sub_000DB740'),
+                    ('unsorted/unsorted_0003.c', 'sub_0005A390'),
+                    ('unsorted/unsorted_0003.c', 'sub_0005D250'),
                     ('xdk/xgraphics/xgraphics_0000.c', 'sub_003CDD97')):
         text = sources.get(rel) or (gen / rel).read_text()
         old = f'void {fn}(void)\n{{'
@@ -4320,7 +4336,12 @@ def localize_lifted():
             raise ValueError(f'{rel}: expected 1 definition of {fn}')
         text = text.replace(old, f'void {fn}_gen(void)\n{{', 1)
         sources[rel] = text
-    sources['unsorted/unsorted_0002.c'] = water.loops(sources['unsorted/unsorted_0002.c'])
+    text = water.loops(sources['unsorted/unsorted_0002.c'])
+    sources['unsorted/unsorted_0002.c'] = text.replace('void sub_00051C00(void)\n{', 'void sub_00051C00_gen(void)\n{', 1)
+    rel = 'unsorted/unsorted_0014.c'
+    sources[rel], n = pace.lift(sources[rel], 'sot')
+    if n != 1:
+        raise ValueError('pace: the update of particles')
     # Keep the packer beside its hot caller so Clang can inline it and
     # access the consolidated TLS register file in all three routines.
     for rel, fn, impl in (('sound/sound_0004.c', '000CF790', 'pack_vertex.inc'),

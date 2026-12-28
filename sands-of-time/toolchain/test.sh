@@ -14,7 +14,7 @@ python3 -B src/test_warm_seed.py
 python3 -B src/test_vsh_table.py
 for test in test_vblank test_upload test_counter test_resident test_passes test_pso_policy test_overlay test_prewarm \
             test_pb_ring test_spike_diag test_gfx_settings test_graphicsmenu test_hwvideo test_fence test_uniforms test_shaders_bin \
-            test_discard test_glow_dce test_audio_gain test_vsh_cache test_loadhold test_writetrack test_slots test_records test_border test_compact test_audio_thread test_prepare test_game_step test_panel test_late_pass test_hidden test_jit_zone test_ui_sheet test_menu_text test_screen_copy test_pb_join test_pb_state test_faint test_cull test_elems test_timer_wait test_mesh test_lists test_moving test_queued; do
+            test_discard test_glow_dce test_level_queue test_audio_gain test_vsh_cache test_loadhold test_writetrack test_slots test_records test_border test_compact test_audio_thread test_prepare test_game_step test_panel test_late_pass test_hidden test_jit_zone test_ui_sheet test_menu_text test_screen_copy test_pb_join test_pb_state test_faint test_cull test_elems test_pace test_depth_offset test_timer_wait test_mesh test_lists test_moving test_queued; do
     clang-21 -std=c11 -O2 -Wall -Wextra -Werror "src/$test.c" -pthread -lm -ldl -o "local/$test"
     "local/$test"
     echo "$test OK"

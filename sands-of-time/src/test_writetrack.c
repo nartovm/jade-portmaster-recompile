@@ -127,6 +127,29 @@ static void test_io(void)
     close(fd);
 }
 
+/* A block of the window is handed out again (track_open.py): its protection is
+ * set by a call that knows nothing of the tracker. With the calls around it the
+ * new contents are noticed; without them a texture of the last map stays. */
+static void test_reused(void)
+{
+    const uint32_t r[1][2] = {{BASE + 0xB49000, 0x3000}};
+    uint32_t stamp;
+    int told;
+    for (told = 0; told < 2; told++) {
+        reset();
+        stamp = SANDS_TRACK_LOAD(&t.clock);
+        assert(sands_track_arm(&t, r, 1));
+        assert(sands_track_clean(&t, r, 1, &stamp));
+        if (told) sands_track_io_begin(&t, a + 0xB48000, 0x5000);
+        assert(!mprotect(a + 0xB48000, 0x5000, PROT_READ | PROT_WRITE));
+        if (told) assert(!sands_track_arm(&t, r, 1));      /* nobody closes it meanwhile */
+        memset(a + 0xB48000, told + 1, 0x5000);
+        if (told) sands_track_io_end(&t);
+        assert(sands_track_clean(&t, r, 1, &stamp) == !told);
+    }
+    reset();
+}
+
 static int readable(const void *p)
 {
     int fd[2], r;
@@ -315,6 +338,7 @@ int main(void)
     test_draw();
     test_edges();
     test_io();
+    test_reused();
     test_heap();
     test_blocks();
     test_race();

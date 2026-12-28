@@ -14,6 +14,9 @@ static struct {
     int replaying;
     unsigned queued;
     SandsReferenceKeys refs;
+#ifdef SANDS_STAND_IN
+    NgPipelineKey bones[6]; unsigned bone_count;
+#endif
     NgPipeline *head, *tail; /* low priority jobs, under s_ngc.lock */
     NgPipeline *map_head, *map_tail; /* the built-in list, behind everything */
     int maps;                /* restoring the built-in list */
@@ -126,7 +129,11 @@ static void sands_warm_promote(NgPipeline *p)
     NgPipeline **next = &s_ngc.head;
     if (p->key.translated_vs || p->key.specialized_ps) {
         /* Keep the reserved reference worker able to take the head. */
-        while (*next && !(*next)->key.translated_vs && !(*next)->key.specialized_ps)
+        while (*next && (
+#ifdef SANDS_STAND_IN
+               (*next)->twin ||
+#endif
+               (!(*next)->key.translated_vs && !(*next)->key.specialized_ps)))
             next = &(*next)->job_next;
     }
     p->job_next = *next;
@@ -134,6 +141,29 @@ static void sands_warm_promote(NgPipeline *p)
     if (!p->job_next) s_ngc.tail = p;
     SDL_BroadcastCondition(s_ngc.cond);
 }
+
+#ifdef SANDS_STAND_IN
+/* The program that draws any model with bones by interpreting the title's
+ * vertex program, for one whose own is not there yet (absent.py). */
+static NgPipelineKey sands_bones_key(const NgPipelineKey *k)
+{
+    NgPipelineKey bones = *k;
+    bones.translated_vs = NULL; bones.specialized_ps = NULL;
+    bones.sands_fast = bones.small_vsh = 0;
+    bones.cull = bones.ccw = 0;
+    bones.depth &= 3;
+    return bones;
+}
+static void sands_collect_bones(const NgPipelineKey *k)
+{
+    if (k->shader < 5 || k->shader > 7 || k->shader == 6 || k->blend || k->composite || k->clear_stencil || !(k->depth & 1) || !k->write ||
+        !k->translated_vs || k->translated_vs->cbytes != SANDS_VS_FULL || (k->mask & 7) != 7) return;
+    NgPipelineKey bones = sands_bones_key(k);
+    for (unsigned i = 0; i < sands_warm.bone_count; i++)
+        if (!memcmp(&sands_warm.bones[i], &bones, sizeof bones)) return;
+    if (sands_warm.bone_count < sizeof sands_warm.bones / sizeof *sands_warm.bones) sands_warm.bones[sands_warm.bone_count++] = bones;
+}
+#endif
 
 static void sands_warm_restore(const SandsWarmKey *saved)
 {
@@ -155,6 +185,9 @@ static void sands_warm_restore(const SandsWarmKey *saved)
     }
     ng_pipeline(&key, 1);
     sands_collect_reference(&sands_warm.refs, &key);
+#ifdef SANDS_STAND_IN
+    sands_collect_bones(&key);
+#endif
 }
 
 /* Optional one-time pretranslation of all vertex programs in retail shaders.bin
@@ -209,7 +242,12 @@ static void sands_warm_known(void)
     SandsWarmLog seed = {0};
     unsigned before = sands_warm.queued;
     if (e && *e == '0') return;
-    seed.file = fmemopen((void *)sands_warm_seed, sizeof sands_warm_seed, "rb");
+    size_t bytes = sizeof sands_warm_seed;
+#ifdef SANDS_WARM_BASE_BYTES
+    const char *extra = getenv("SANDS_WARM_EXTRA");
+    if (extra && *extra == '0') bytes = SANDS_WARM_BASE_BYTES;
+#endif
+    seed.file = fmemopen((void *)sands_warm_seed, bytes, "rb");
     if (!seed.file) return;
     sands_warm.maps = 1;
     sands_warm_read(&seed, sands_warm_restore);
@@ -383,6 +421,11 @@ static void sands_warm_start(void)
         for (unsigned i = 0; i < sands_warm.refs.count; ++i)
             ng_pipeline(&sands_warm.refs.key[i], 1);
     }
+#ifdef SANDS_STAND_IN
+    for (unsigned i = 0; i < sands_warm.bone_count; ++i)
+        ng_pipeline(&sands_warm.bones[i], 1);
+    if (sands_warm.bone_count) fprintf(stderr, "[SANDS] programs for any model with bones: %u\n", sands_warm.bone_count);
+#endif
     sands_warm.replaying = 0;
     if (log->file) fclose(log->file);
     log->file = NULL;

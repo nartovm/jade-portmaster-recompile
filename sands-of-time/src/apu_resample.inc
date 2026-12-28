@@ -18,6 +18,13 @@ static inline void sands_compact(ResotAudioResampler *s, unsigned head)
         memcpy(s->input[i], last, sizeof(last));
 }
 
+static inline void sands_interpolate(float dst[2], const float a[2], const float b[2],
+                                     float fraction)
+{
+    for (unsigned ch = 0; ch < 2; ++ch)
+        dst[ch] = a[ch] + fraction * (b[ch] - a[ch]);
+}
+
 static int sands_resample(ResotAudioResampler *s, float out[][2], int frames,
                           double ratio, ResotAudioRead read, void *ctx)
 {
@@ -79,13 +86,30 @@ static int sands_resample(ResotAudioResampler *s, float out[][2], int frames,
              * Leave the last step unconsumed, even at a block boundary. */
             unsigned end = head + s->count;
             double phase = s->phase;
+            /* With both operands below 1 their sum cannot round to 2.
+             * Check lookahead once for a whole VP frame. Each of at most
+             * 31 additions errs by at most 2^-52, subtracting 1 is exact,
+             * and the two operations estimating the last position each
+             * err by at most 2^-48. Keep a wider margin at the boundary.
+             * Only the check uses the estimate, never the phase itself. */
+            if (step < 1.0 && left <= 32 &&
+                phase + (left - 1) * step < s->count - 1.0 - 0x1p-44) {
+                do {
+                    if (phase >= 1.0) {
+                        ++head;
+                        phase -= 1.0;
+                    }
+                    const float (*pair)[2] = s->input + head;
+                    sands_interpolate(out[n], pair[0], pair[1], (float)phase);
+                    phase += step;
+                } while (++n < frames);
+                s->phase = phase;
+                s->count = end - head;
+                break;
+            }
             do {
                 unsigned next = head + (head + 1 < end);
-                float fraction = (float)phase;
-                for (unsigned ch = 0; ch < 2; ++ch) {
-                    float first = s->input[head][ch];
-                    out[n][ch] = first + fraction * (s->input[next][ch] - first);
-                }
+                sands_interpolate(out[n], s->input[head], s->input[next], (float)phase);
                 ++n;
                 phase += step;
                 if (n == frames || phase >= 2.0) break;

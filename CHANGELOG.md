@@ -1,6 +1,6 @@
 # Changes
 
-## 0.8 — 25 December 2026
+## 0.8 — 28 December 2026
 
 The first public version. Only *The Sands of Time* can be built; *Warrior Within*
 and *The Two Thrones* have a folder each and nothing in it yet.
@@ -13,6 +13,13 @@ and *The Two Thrones* have a folder each and nothing in it yet.
 - Objects behind walls, off the screen or turned away are left out before the game
   spends time on them. An effect that fills a hall, or an object whose box in
   the game's data is wrong, no longer fools the search.
+- An even pace: water, flames and swinging ropes move at the speed of the Xbox at any
+  frame rate.
+- Textures of the last room no longer stay on the walls of the next one, and stains
+  and other flat decorations no longer flicker on the surface under them.
+- Sound costs less where many voices play at once, every sample the same as before.
+- Repainting a waiting picture keeps the chosen VSync instead of rebuilding the
+  display's images twice.
 - Letters and button pictures at twice the size, redrawn on the console from the
   disc's own.
 - Films play at their full speed, and A + X leaves any of them.

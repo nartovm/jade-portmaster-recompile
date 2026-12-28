@@ -15,6 +15,7 @@ __thread SandsApuPage s_sands_apu_page[256];
 uint8_t *g_apu_ram_ptr;
 static unsigned frame;
 static uint32_t bus[CAP_BUS_PAGES];
+static unsigned split_page = CAP_BUS_PAGES;
 enum { RAM = 256 * 1024 };
 static uint8_t ram[2][RAM];
 static MCPXAPUState states[2];
@@ -36,6 +37,8 @@ uint8_t *mcpx_apu_phys(uint64_t addr)
         exit(1);
     }
     uint8_t *p = g_apu_ram_ptr + (size_t)(bus[page] - 1) * CAP_PAGE;
+    /* A page with two different translations cannot enter the bus cache. */
+    if (page == split_page) return p + (addr & 4095) + (addr & 2048 ? CAP_PAGE : 0);
     s_sands_apu_page[page & 255] = (SandsApuPage){page, s_sands_apu_gen, p};
     return p + (addr & 4095);
 }
@@ -123,7 +126,8 @@ static int pull(void *opaque, float output[][2], int wanted, bool *ended)
 static void test_resample(void)
 {
     static const double rates[] = {1, 2, 1, 2, 4, .5, 1.001, 2.1769, .975, .125, 64};
-    for (frame = 0; frame < 20000; ++frame) {
+    static const double boundary[] = {2, 2 - 0x1p-52, 2 + 0x1p-51, 2 + 0x1p-40};
+    for (frame = 0; frame < 20000 + ARRAY_SIZE(boundary); ++frame) {
         seed = frame + 1;
         ResotAudioResampler a = {0}, b;
         a.phase = (double[]){0, .5, 1, 1.25, 0x1.fffffffffffffp-1, 6.7}[frame%6];
@@ -133,9 +137,17 @@ static void test_resample(void)
             a.input[i][0] = (int16_t)random_word()/32768.0f;
             a.input[i][1] = i%7 ? -a.input[i][0] : -0.0f;
         }
-        memcpy(&b, &a, sizeof(a));
         Source x = {.seed = seed}, y = x;
         double rate = rates[random_word()%ARRAY_SIZE(rates)];
+        if (frame >= 20000) {
+            /* At rate 2 the last output lands on input 16 and needs a pull.
+             * Check the lookahead decision on both sides of that boundary. */
+            a.phase = 0.5;
+            a.count = 17;
+            a.ended = false;
+            rate = boundary[frame - 20000];
+        }
+        memcpy(&b, &a, sizeof(a));
         float u[32][2] = {0}, v[32][2] = {0};
         int m = resot_audio_resample(&a, u, 32, rate, pull, &x);
         int n = sands_resample(&b, v, 32, rate, pull, &y);
@@ -263,6 +275,50 @@ static void synthetic(void)
         }
     }
     printf("VP synthetic: %u frames OK\n", frame);
+}
+
+static void adpcm_edges(void)
+{
+    int diag[6] = {0};
+    generate(0, 3);
+    /* At unity pitch the first pull wants 33 samples, then 32. The SGE
+     * table maps successive pages in reverse order within each pair. */
+    static const struct {
+        unsigned base, start, end, loop, next;
+    } cases[] = {
+        {4096-36, 31, 127, 31, 64},  /* mono: block and page end together */
+        {4096-72, 31,  63, 17, 17},  /* stereo: wrap on that exact pull */
+        {4096-16, 31,  63,  0, 63},  /* split block, inclusive EOF */
+        {4096-32, 60,  79, 65, 78},  /* split stereo, then 13 from the loop */
+        {8192,    31,  64,  0, 64},  /* one sample left after the pull */
+        {12288,   15, 127,  0, 48},  /* same stereo block on the next pull */
+        {4*4096 + 2048-16, 31, 63, 0, 63},  /* uncached half-page crossing */
+    };
+    split_page = AUDIO/4096 + 5;
+    for (unsigned i = 0; i < ARRAY_SIZE(cases); ++i) {
+        unsigned v = 64 + i;
+        REG(v, TAR_PITCH_LINK) = i+1 == ARRAY_SIZE(cases) ? 65535 : v+1;
+        REG(v, CUR_PSL_START) = cases[i].base;
+        REG(v, PAR_OFFSET) = cases[i].start;
+        REG(v, PAR_NEXT) = cases[i].end;
+        REG(v, CUR_PSH_SAMPLE) = cases[i].loop;
+        if (!cases[i].loop) REG(v, CFG_FMT) &= ~NV_PAVS_VOICE_CFG_FMT_LOOP;
+    }
+    uint8_t *block = ram[0] + AUDIO + 2*4096;
+    memset(block, 0, 72);
+    for (int i = 0; i < 4; ++i, ++frame) {
+        /* Only the last byte changes. Its low nibble affects right sample 63. */
+        if (i == 1) block[71] = 7;
+        memset(bins[0], 0, sizeof(bins[0]));
+        memcpy(ram[1], ram[0], RAM);
+        compare(ram[0], ram[1], false, diag);
+        equal("ADPCM guest", ram[0], ram[1], RAM);
+        if (!i)
+            for (unsigned j = 0; j < ARRAY_SIZE(cases); ++j)
+                assert((REG(64+j, PAR_OFFSET) & NV_PAVS_VOICE_PAR_OFFSET_CBO) == cases[j].next);
+    }
+    split_page = CAP_BUS_PAGES;
+    puts("ADPCM boundaries and refill OK");
 }
 
 enum { ROUNDTRIP = 6 };
@@ -431,6 +487,7 @@ int main(int argc, char **argv)
     test_uptime();
     test_resample();
     synthetic();
+    adpcm_edges();
     record(argv[1]);
     replay(argv[1], true);
     const char *path = getenv("SANDS_APU_REPLAY");

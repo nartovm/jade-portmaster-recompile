@@ -240,6 +240,29 @@ static void test_snapshot(void) {
 }
 '''
 
+# A normal repaint must not alternate between mailbox and FIFO on every
+# slow frame. ng_present still applies the current VSync preference.
+hw = (kernel / 'nv2a_hw_d3d11.inc').read_text()
+assert 'ng_compose(); ng_present(sands_idle_sync(interval));' in hw
+source += function(hw, 'static int sands_idle_sync(').replace('DWORD interval', 'uint32_t interval') + r'''
+static void test_idle_sync(void) {
+    unsetenv("SANDS_IDLE_SYNC");
+    for (int vsync = 0; vsync < 2; ++vsync) {
+        int mode = vsync, changes = 0;
+        for (int i = 0; i < 10; ++i) {
+            int requested = (i & 1 ? 1 : sands_idle_sync(100)) && vsync;
+            changes += requested != mode;
+            mode = requested;
+        }
+        assert(!changes);
+    }
+    assert(!sands_idle_sync(0)); /* live movie */
+    setenv("SANDS_IDLE_SYNC", "0", 1);
+    assert(!sands_idle_sync(100));
+    unsetenv("SANDS_IDLE_SYNC");
+}
+'''
+
 # The finished frame is queued at its flip, unless that would have to wait:
 # for the FPS limit, for an image (nothing presented yet), or for the snapshot
 # path. The limit itself: asked without sleeping it changes nothing while a
@@ -364,6 +387,7 @@ int main(void) {
     test_clears();
     test_depth();
     test_snapshot();
+    test_idle_sync();
     test_flip();
     test_limit();
     test_glow_state();

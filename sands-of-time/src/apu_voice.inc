@@ -4,15 +4,25 @@
  * Read/write the original words, including when notifiers alias them. */
 #include "kernel/xbox_apu_dma.h"
 
-static inline uint8_t *sands_descriptor(MCPXAPUState *d, uint16_t v)
+static inline uint8_t *sands_stable(uint32_t a, unsigned size, bool fill)
 {
-    uint32_t a = (d->regs[NV_PAPU_VPVADDR] + v * NV_PAVS_SIZE) & 0x0fffffffu;
-    if ((a & 4095) > 4096 - NV_PAVS_SIZE ||
+    a &= 0x0fffffffu;
+    if ((a & 4095) + size > 4096 ||
         (a >= XBOX_APU_DMA_BASE && a < XBOX_APU_DMA_END)) return NULL;
     const SandsApuPage *e = &s_sands_apu_page[(a >> 12) & 255];
     if (e->page != a >> 12 ||
-        e->gen != __atomic_load_n(&s_sands_apu_gen, __ATOMIC_RELAXED)) return NULL;
+        e->gen != __atomic_load_n(&s_sands_apu_gen, __ATOMIC_RELAXED)) {
+        if (!fill) return NULL;
+        mcpx_apu_phys(a);  /* Only a whole, stable page will enter the cache. */
+        if (e->page != a >> 12 ||
+            e->gen != __atomic_load_n(&s_sands_apu_gen, __ATOMIC_RELAXED)) return NULL;
+    }
     return e->host + (a & 4095);
+}
+
+static inline uint8_t *sands_descriptor(MCPXAPUState *d, uint16_t v)
+{
+    return sands_stable(d->regs[NV_PAPU_VPVADDR] + v * NV_PAVS_SIZE, NV_PAVS_SIZE, false);
 }
 
 static inline uint32_t sands_get(uint8_t *desc, MCPXAPUState *d, uint16_t v,
@@ -76,7 +86,8 @@ static const int16_t *sands_decode(unsigned v, const uint8_t *src, size_t size,
     if (cache[v].channels != channels || memcmp(cache[v].data, src, size)) {
         cache[v].channels = channels;
         memcpy(cache[v].data, src, size);
-        adpcm_decode_block(cache[v].pcm, src, size, channels);
+        /* Decode the saved bytes even if the guest starts another refill. */
+        adpcm_decode_block(cache[v].pcm, cache[v].data, size, channels);
     }
     return cache[v].pcm;
 }

@@ -78,7 +78,7 @@ static int sands_warm_unpack(NgPipelineKey *key, const SandsWarmKey *in)
         (key->format != SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM && key->format != SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM) ||
         (key->shader && key->shader < 4) || key->shader > 8 ||
         (key->composite && key->composite != 2 && key->composite != 4 && key->composite != 8 && key->composite != 9) || /* composite.h, level.h */
-        key->clear_stencil || key->mask > 15 || key->depth > 3 ||
+        key->clear_stencil || key->mask > 15 || (key->depth & 0xFC) ||
         key->cull > 2 || key->small_vsh > 1) return 0;
     uint32_t stride = key->vertex_stride;
     int gpu = key->shader == 4 || key->shader == 5 || key->shader == 7;

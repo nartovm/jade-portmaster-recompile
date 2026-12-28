@@ -267,6 +267,20 @@ def glow(text):
 
 def d3d11(text):
     """nv2a_hw_d3d11.inc: CPU-transformed batches, after the gfx settings edits."""
+    # A slow draw allows the window thread to repaint. Request the same
+    # VSync policy as the next flip instead of rebuilding the swapchain
+    # twice. Movies use their own cadence and keep the unsynced path.
+    text = edit(text, 'void nv2a_hw_idle_present(void)\n{\n', '''static int sands_idle_sync(DWORD interval)
+{
+    if (!interval) return 0;
+    const char *keep = getenv("SANDS_IDLE_SYNC");
+    return !(keep && *keep == '0');
+}
+void nv2a_hw_idle_present(void)
+{
+''')
+    text = edit(text, '{ ng_compose(); ng_present(0); }',
+                '{ ng_compose(); ng_present(sands_idle_sync(interval)); }')
     return edit(text, '    if (hw_skip_shadow() || hw_skip_postprocess(v, n)) return;',
                 '    if (hw_skip_shadow() || hw_skip_postprocess(v, n) || sands_glow_dead(v, n)) return;')
 

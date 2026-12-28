@@ -61,8 +61,8 @@ to pass on, and not ours.
 
 ## A small heat sink is worth more than any setting
 
-The console all numbers here come from has one: a very small one, glued onto the
-processor. Without it the R36S reaches 85 °C half a minute into the game and slows
+The console all numbers here come from has one: a very small one on a piece of thermal
+pad. It does not even cover the whole processor. It takes up the heat of the short peaks. Without it the R36S reaches 85 °C half a minute into the game and slows
 its processor from 1416 to 600 MHz. With it the processor never went below 1008 MHz
 in the same test, and the same room ran 12 to 27 % faster. [More about it](sands-of-time/README.md#the-heat-sink).
 

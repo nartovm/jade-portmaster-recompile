@@ -53,6 +53,18 @@ def merge(journals):
     return b''.join(out), len(unique)
 
 
+def extend(seed, extra):
+    """Keep the original seed as an exact prefix for SANDS_WARM_EXTRA=0.
+
+    An optional journal from play must never evict a map's existing key.
+    A full list needs an explicit choice of what to drop when rebuilding it.
+    """
+    data, _ = merge([seed, extra])
+    if not data.startswith(seed):
+        raise ValueError('extra pipelines would replace part of the original seed')
+    return data
+
+
 if __name__ == '__main__':
     data, count = merge([open(name, 'rb').read() for name in sys.argv[2:]])
     with open(sys.argv[1], 'wb') as out:

@@ -285,8 +285,9 @@ build it first.
 
 ## The heat sink
 
-The numbers on this page come from a console with a very small heat sink glued onto
-the processor. It was put on in the middle of the work, so there are numbers from
+The numbers on this page come from a console with a very small heat sink. It sits on a
+piece of thermal pad and does not even cover the whole processor. That is enough: it adds
+mass that takes up the heat, so short peaks no longer push the chip to its limit. It was put on in the middle of the work, so there are numbers from
 the same room before and after:
 
 | The same room, the same settings | Bare chip | With the heat sink |
@@ -301,7 +302,7 @@ So 12 to 27 % more frames, for a part that costs next to nothing. No setting giv
 as much. It also means that a console without one will be slower than the table at
 the top, most of all after the first minute.
 
-Opening the console and gluing something onto its chip is at your own risk. Keep the
+Opening the console and putting something onto its chip is at your own risk. Keep the
 metal away from the parts around the chip, and make sure the case still closes
 without pressing on it.
 

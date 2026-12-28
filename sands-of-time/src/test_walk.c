@@ -69,12 +69,15 @@ int main(void)
         M(WORLD + 0x30) = CAMERA; M(WORLD + 0x480) = trial % 6 ? 0xFFFFFFFF : rnd() % 40;
         M(WORLD + 0x38) = n ? NODES : 0;
         for (uint32_t i = 0; i < n; i++) {
-            const uint32_t o = object_at(i + turn), m = MATRICES + i * 0x50, b = BOUNDS + i * 0x60, r = RANGES + i * 0x40;
+            /* Keep the geometry in place for one view, then move it while
+             * the same object can stay in the list. Old addresses still work. */
+            const uint32_t slot = i + (trial / 2 & 1) * 64;
+            const uint32_t o = object_at(i + turn), m = MATRICES + slot * 0x50, b = BOUNDS + slot * 0x60, r = RANGES + slot * 0x40;
             M(NODES + i * 12) = i + 1 < n ? NODES + (i + 1) * 12 : 0; M(NODES + i * 12 + 4) = o;
             M(o) = (rnd() % 8 ? 0x4000 : 0) | (rnd() % 5 ? 0 : 0x80000) | (rnd() & 0xF);
             M(o + 4) = (rnd() % 8 ? 0x40000 : 0) | (rnd() % 5 ? 0 : 0x20000) | (rnd() % 7 ? 0 : 0x10000000) | (rnd() & 0xF);
             M(o + 8) = rnd() % 9 ? rnd() & 7 : rnd() & 0xF;
-            M(o + 0xC) = m; M(o + 0x10) = rnd() % 13 || M(o + 4) & 0x10000000 ? b : b; M(o + 0x18) = rnd() % 3 ? r : 0; mem[o + 0x1C] = rnd();
+            M(o + 0xC) = m; M(o + 0x10) = b; M(o + 0x18) = rnd() % 3 ? r : 0; mem[o + 0x1C] = rnd();
             F(r + 0x34) = rnd() % 3 ? some(3000) : rnd() % 2 ? -1.5f : 0;
             for (int k = 0; k < 16; k++) F(m + 4 * k) = some(k < 12 ? 1.5f : 25);
             if (rnd() % 29 == 0) for (int k = 12; k < 15; k++) M(m + 4 * k) = M(CAMERA + 4 * k);

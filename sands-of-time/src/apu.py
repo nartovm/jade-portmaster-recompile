@@ -408,10 +408,48 @@ def cache_values(text):
     if (vol == 0xFFF) return 0.0f;
     if (!gain[vol]) gain[vol] = powf(10.0f, vol / (64.0f * -20.0f));
     return gain[vol];''')
-    text = change(text, '    int16_t adpcm_decoded[65 * 2];',
-                  '''    int16_t fallback[65 * 2];
-    const int16_t *adpcm_decoded = NULL;''')
+    # Each iteration now finishes the block or the pull, so there is no
+    # previous block to look up inside the loop.
+    text = change(text, '    int adpcm_block_index = -1;\n', '')
+    text = change(text, '    int16_t adpcm_decoded[65 * 2];', '    int16_t fallback[65 * 2];')
+    text = change(text, '''            if (adpcm_block_index != (int)block_index) {
+                uint32_t linear_addr = block_index * (uint32_t)block_size;''',
+                  '''            uint32_t linear_addr = block_index * (uint32_t)block_size;
+            const uint8_t *src = NULL;
+            /* An aligned SGE makes the guest and bus page boundaries agree.
+             * Keep the original reads for split blocks and streams. */
+            if (!stream && samples_per_block == channels) {
+                uint32_t addr = ba + linear_addr;
+                unsigned offset = addr & 4095;
+                if (offset + block_size <= 4096) {
+                    if (sands_page != addr >> 12) {
+                        hwaddr page = get_data_ptr(d->regs[NV_PAPU_VPSGEADDR], UINT32_MAX,
+                                                   addr & ~4095u);
+                        sands_host = sands_stable(page, 4096, true);
+                        sands_page = sands_host ? addr >> 12 : UINT32_MAX;
+                    }
+                    if (sands_host) src = sands_host + offset;
+                }
+            }
+            if (!src) {
+                src = (const uint8_t *)adpcm_block;''')
     return change(text, '''                adpcm_decode_block(adpcm_decoded, (uint8_t *)adpcm_block,
-                                   block_size, channels);''',
-                  '''                adpcm_decoded = sands_decode(v, (uint8_t *)adpcm_block,
-                                              block_size, channels, fallback);''')
+                                   block_size, channels);
+                adpcm_block_index = block_index;
+            }
+
+            samples[sample_count][0] =
+                int16_to_float(adpcm_decoded[block_position * channels]);
+            if (stereo) {
+                samples[sample_count][1] = int16_to_float(
+                    adpcm_decoded[block_position * channels + 1]);
+            }''',
+                  '''            }
+            const int16_t *pcm = sands_decode(v, src, block_size, channels, fallback);
+            unsigned n = MIN(ADPCM_SAMPLES_PER_BLOCK - block_position, ebo - cbo + 1);
+            n = MIN(n, (unsigned)(num_samples_requested - sample_count));
+            sands_pcm(samples + sample_count, (const uint8_t *)(pcm + block_position * channels),
+                      n, stereo, true);
+            sample_count += n - 1;
+            cbo += n - 1;
+            continue;''')
