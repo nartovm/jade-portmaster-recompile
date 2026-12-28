@@ -131,7 +131,7 @@ byte, on Windows and in the container on Linux. The build prints the SHA-256 sum
 of the two files in `dist/ports/sandsoftime`. For version 0.8 they are:
 
 ```
-sands.aarch64   2db8ddcdaf1dccb6f272002b74f9ae72867f63ff7762d1ba1c7bbfe25a4d56f7
+sands.aarch64   7cd438ae4af8f78a549d6b363e53c3e3d21dbb2c50ad4504e9a8c7318b29a320
 libSDL3.so.0    26ffa3c2c2db2166c6d1dd67416870f4eb2efba863ee8be5756b0e4c265431a0
 ```
 
