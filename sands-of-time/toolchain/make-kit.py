@@ -449,6 +449,10 @@ include/clang, ../compiler (LLVM 21.1.8)
         plan = {'flags': flags, 'units': units, 'link': link, 'sha256': hashlib.sha256(game.read_bytes()).hexdigest(),
                 'assembler': ['--target=aarch64-linux-gnu', '-mcpu=cortex-a35']}
         game.unlink()
+        # dist/ and local/ can be from two builds; the archive would make the old one.
+        port = ROOT / 'dist/ports/sandsoftime/sands.aarch64'
+        if hashlib.sha256(port.read_bytes()).hexdigest() != plan['sha256']:
+            raise SystemExit('dist/ is not from the build in local/. Run build.sh again.')
         (self.out / 'engine/engine.json').write_text(json.dumps(plan, indent=1) + '\n')
         print('Sources'); self.repository(); self.upstream(); self.notices()
         print('Compiler'); self.compiler()
