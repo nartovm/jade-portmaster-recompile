@@ -175,17 +175,18 @@ and settings are in `sandsoftime/conf`, and an update leaves them alone.
 | Button | |
 |---|---|
 | Sticks | move; camera, pressed: back behind the Prince |
-| A | jump, confirm |
-| X, Y | sword, dagger |
-| B | cancel, let go |
+| B, the lower button | jump, confirm |
+| Y, X, left and top | sword, dagger |
+| A, on the right | cancel, let go |
 | R2 | run along a wall, block |
 | L2 | turn time back |
 | L1, R1 | the wide view, the Prince's own view |
 | L3 + R3 | show or hide the frame counter |
-| A + X | leave a film or a scene, also one you have not seen yet |
+| B + Y | leave a film or a scene, also one you have not seen yet |
 | Select + Start for a second | leave the game |
 
-- The buttons do what their labels say. *Port Settings → Controls* in the main
+- The four buttons have their places on the Xbox pad, whatever letters the
+  console prints on them. *Port Settings → Controls* in the main
   menu assigns every action anew.
 - *Port Settings → Graphics* has the frame limit, resolution, glow, shadows,
   texture size and filter, and the size of the text, 100 to 140 %. Left and

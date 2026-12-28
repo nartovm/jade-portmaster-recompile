@@ -45,6 +45,11 @@ for lib in /usr/lib /usr/lib64 /usr/lib/aarch64-linux-gnu /usr/local/lib; do [ -
 
 # The system's own libraries: PortMaster also brings older ones for older ports.
 export LD_LIBRARY_PATH="$GAMEDIR/libs.${DEVICE_ARCH}:/usr/lib"
+# The game was made for the Xbox pad, where A is the lower button: jump. By the
+# letters, as PortMaster has them, all four would sit in the wrong places.
+case "$sdl_controllerconfig" in
+  *"# nintendo layout"*) sdl_controllerconfig=$(sed 's/,a:/,1:/; s/,b:/,a:/; s/,1:/,b:/; s/,x:/,1:/; s/,y:/,x:/; s/,1:/,y:/' <<<"$sdl_controllerconfig") ;;
+esac
 export SDL_GAMECONTROLLERCONFIG="$sdl_controllerconfig"
 export SDL_VIDEO_DRIVER=wayland SDL_AUDIO_DRIVER=pulseaudio,dummy
 # The picture is shown and the game computed side by side, vertices go to the GPU.

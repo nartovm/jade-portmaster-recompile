@@ -19,6 +19,8 @@ import psflags
 import lists
 import water
 import warm_seed
+import recipe
+import bindings
 import moving
 import sse
 import mesh
@@ -238,6 +240,7 @@ def add_graphics_menu(name, text):
     if name == 'options.h' and '#define RESOT_NATIVE_GRAPHICS_ITEMS 4' in text:
         swap('#define RESOT_NATIVE_GRAPHICS_ITEMS 4', '#define RESOT_NATIVE_GRAPHICS_ITEMS 12')
     if name == 'options_android.c':
+        text = bindings.options(text)
         emit(Path('port/android/src/gfx_settings.h'), Path(__file__).with_name('gfx_settings.h').read_bytes())
         for header in ('graphicsmenu.h',):
             emit(Path('port/android/src') / header, Path(__file__).with_name(header).read_bytes())
@@ -1758,27 +1761,35 @@ def add_stutter_opts(text):
     return text
 
 
+def use_recipe():
+    return os.environ.get('SANDS_RECIPE') == '1' or not (local / 'pgo/pipelines.seed').exists()
+
+
 def add_prewarm(text):
     kernel = Path('port/third_party/xboxrecomp/src/kernel')
     # The journal contains PSO state and packed programs, no compiled code.
     # Preserve the e53c92c identifiers across unrelated renderer changes.
     # Bump for incompatible packed instruction or PSO layout changes.
     journal = {'e033b6d8': 'e1ec7c21', '753c58b1': '5870f02a'}[digest[:8].lower()]
-    for name in ('prewarm.h', 'depth_offset.h', 'shaders_bin.h', 'prepare.h', 'prepare_font.h'):
+    for name in ('prewarm.h', 'recipe.h', 'depth_offset.h', 'shaders_bin.h', 'prepare.h', 'prepare_font.h'):
         data = Path(__file__).with_name(name).read_bytes()
         emit(kernel / name, data)
     # Merged on the host from consoles' journals, not in the repository.
     source = Path(__file__).with_name('prewarm.inc').read_bytes()
     seed = local / 'pgo/pipelines.seed'
     extra = local / 'pgo/pipelines-extra.seed'
-    if seed.exists():
+    if use_recipe():
+        (out / kernel / 'warm_seed.bin').unlink(missing_ok=True)
+        data = recipe.table(Path(__file__).with_name('pipelines.recipe').read_text())
+        source = f'#define SANDS_RECIPE_SUM 0x{warm_seed.checksum(data):08x}u\n'.encode() + source
+        emit(kernel / 'recipe.bin', data)
+    else:
+        (out / kernel / 'recipe.bin').unlink(missing_ok=True)
         data = seed.read_bytes()
         if extra.exists():
             source = f'#define SANDS_WARM_BASE_BYTES {len(data)}u\n'.encode() + source
             data = warm_seed.extend(data, extra.read_bytes())
         emit(kernel / 'warm_seed.bin', data)
-    else:
-        (out / kernel / 'warm_seed.bin').unlink(missing_ok=True)
     emit(kernel / 'prewarm.inc', source)
     # The title's own vertex programs, assembled beforehand (vsh_table.py).
     programs = local / 'pgo/vertex-programs.bin'
@@ -1786,6 +1797,9 @@ def add_prewarm(text):
         emit(kernel / 'vertex-programs.bin', programs.read_bytes())
         emit(kernel / 'vertex_programs.inc', b'static const _Alignas(16) unsigned char sands_vsh_table[] = {\n'
              b'#embed "vertex-programs.bin"\n};\n')
+    else:
+        (out / kernel / 'vertex_programs.inc').unlink(missing_ok=True)
+        (out / kernel / 'vertex-programs.bin').unlink(missing_ok=True)
 
     def change(old, new, count=1):
         nonlocal text
@@ -3682,7 +3696,14 @@ extern void sub_003CDD97_gen(void);
 extern void sub_003C9D6E(void);
 extern void sub_000CAB30(void);
 extern int sands_vsh_enum(uint32_t *key);
-/* SANDS_VSH_ENUM: the generator (its map of programs, a key) for a list of keys. */
+/* The generator takes its map of programs and a key. */
+static void sands_vsh_generate(uint32_t key)
+{
+    g_esp -= 4; GMEM32(g_esp) = key;
+    g_esp -= 4; GMEM32(g_esp) = 0x007596E4u;
+    g_esp -= 4; GMEM32(g_esp) = 0x000CAEA3u;
+    sub_000CAB30();
+}
 static void sands_vsh_all(void)
 {
     static int done;
@@ -3691,12 +3712,15 @@ static void sands_vsh_all(void)
     if (done) return;
     done = 1;
     regs_save(&saved);
-    while (sands_vsh_enum(&key)) {
-        g_esp -= 4; GMEM32(g_esp) = key;
-        g_esp -= 4; GMEM32(g_esp) = 0x007596E4u;
-        g_esp -= 4; GMEM32(g_esp) = 0x000CAEA3u;
-        sub_000CAB30();
+    if (getenv("SANDS_VSH_ENUM")) {
+        while (sands_vsh_enum(&key)) sands_vsh_generate(key);
     }
+#ifdef NV097_RESOT_DIRECT_RECIPE
+    else {
+        extern int sands_warm_generate(void (*make)(uint32_t));
+        if (sands_warm_generate(sands_vsh_generate)) d3d_say(NV097_RESOT_DIRECT_RECIPE, 0);
+    }
+#endif
     regs_load(&saved);
 }
 extern const uint8_t *sands_vsh_cached(const void *text, uint32_t size, uint32_t *code_size);
@@ -3748,6 +3772,12 @@ void sub_003CDD97(void)
             text = replace(text, first, last).replace(last, '')
             data = text.replace(match, match + '    return 0; /* Sands: the letters on the disc */\n').encode()
         if src.name == 'nv2a_pb_exec.c':
+            # One command after the assembler finishes. No polling in play.
+            old = b'    case NV097_RESOT_DIRECT_RUN:'
+            if data.count(old) != 1:
+                raise ValueError('Unexpected direct command switch')
+            data = data.replace(old, b'#ifdef NV097_RESOT_DIRECT_RECIPE\n'
+                                b'    case NV097_RESOT_DIRECT_RECIPE: sands_warm_generated(); break;\n#endif\n' + old)
             data = depth_offset.execute(direct.methods(hidden.decoder(direct.indices(hotpaths.texture_registers(data.decode()))))).encode()
             # RE-SoT: fixed-size copies inline on Cortex-A35, including the
             # 12-byte float3 case. Never read an unused fourth component.
@@ -3912,8 +3942,8 @@ void sub_003CDD97(void)
         if src.name == 'target.h' and sub == target:
             data = re.sub(rb'(#define RESOT_XBE_SHA256\s+")[0-9A-F]{64}',rb'\g<1>'+digest.encode(),data)
         if src.name == 'input_android.c':
-            data = b'#include <stdio.h>\n' + data
-            text = data.decode().replace('#include <jni.h>', '')
+            data = b'#include <stdio.h>\n#include <stdlib.h>\n' + data
+            text = bindings.pad(data.decode().replace('#include <jni.h>', ''))
             text = replace(text, 'JNIEXPORT jint', 'static SDL_Gamepad *s_pads')
             # Latch quick gamepad button taps so low-FPS menu/gameplay polls
             # never miss a press+release that happened between two polls.
@@ -3968,6 +3998,8 @@ void sub_003CDD97(void)
         if src.name == 'fb_present.c':
             data = add_limit_due(add_overlay_pick(data.decode())).encode()
         if src.name == 'nv2a_direct.h':
+            if use_recipe() and not (local / 'pgo/vertex-programs.bin').exists():
+                data += b'\n#define NV097_RESOT_DIRECT_RECIPE 0x1F78\n'
             old = b'    uint32_t generation;      /* resident store generation, 0 = never stored */\n'
             if data.count(old) != 1:
                 raise ValueError('Unexpected NvDirectResident layout')
@@ -4179,6 +4211,12 @@ int main(''')
             data = text.encode()
         if src.name in direct3d.FILES and 'xbox-demo' not in src.parts:
             data = direct3d.FILES[src.name](data.decode()).encode()
+        if src.name == 'nv2a_vsh_interp.c':
+            # linux.c packs programs with its own interpreter, even while the executor draws.
+            names = set(re.findall(rb'\bnv2a_vsh_\w+(?=\()', data + Path(__file__).with_name('vsh_place.inc').read_bytes()))
+            emit(src.relative_to(up).with_name('recipe_vsh.inc'),
+                 b''.join(b'#define ' + name + b' sands_' + name + b'\n' for name in sorted(names)) +
+                 b'#include "nv2a_vsh_interp.c"\n')
         if src.name in mesh.FILES and 'xbox-demo' not in src.parts:
             data = mesh.FILES[src.name](data.decode()).encode()
         if src.name in lists.FILES and 'xbox-demo' not in src.parts:

@@ -22,7 +22,13 @@ and *The Two Thrones* have a folder each and nothing in it yet.
   display's images twice.
 - Letters and button pictures at twice the size, redrawn on the console from the
   disc's own.
-- Films play at their full speed, and A + X leaves any of them.
+- Films play at their full speed, and B + Y leaves any of them.
+- The first start prepares about 1200 shaders with a counter on the screen, so play
+  does not stop for them. The list has no program of the game in it: those come from
+  your own disc.
+- The four buttons sit where the Xbox pad has them. Choosing another one in the menu
+  makes two actions trade places, and a stick can no longer be taken from walking
+  by accident.
 - *Port Settings* in the game's own menu has everything about the picture. The
   second page of the same settings, over the game, is gone; L3 + R3 only shows the
   frame counter.

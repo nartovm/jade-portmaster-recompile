@@ -158,6 +158,18 @@ static inline int sands_asm_table(SandsAsmTable *t, const void *data, size_t siz
     return 1;
 }
 
+static inline uint32_t sands_asm_table_code(const SandsAsmTable *t, const SandsAsmProgram *e, uint8_t *code)
+{
+    if (!e->count || e->count > 136 || e->first > t->words || e->count > t->words - e->first) return 0;
+    for (uint32_t i = 0; i < e->count; i++) {
+        if (t->word[e->first + i] >= t->instructions) return 0;
+        memcpy(code + 4 + i * 16, t->instruction + (size_t)t->word[e->first + i] * 16, 16);
+    }
+    uint32_t token = e->count << 16 | 0x2078u;
+    memcpy(code, &token, 4);
+    return 4 + e->count * 16;
+}
+
 /* The program of `text` into `code` (SANDS_ASM_CODE bytes), its size or 0. */
 static inline uint32_t sands_asm_table_find(SandsAsmTable *t, const void *text, uint32_t size, uint8_t *code)
 {
@@ -169,15 +181,10 @@ static inline uint32_t sands_asm_table_find(SandsAsmTable *t, const void *text, 
         uint64_t h = (uint64_t)e->hi << 32 | e->lo;
         if (h < want) { a = m + 1; continue; }
         if (h > want) { b = m; continue; }
-        if (e->text_size != size || !e->count || e->count > 136 || e->first > t->words || e->count > t->words - e->first) return 0;
-        for (uint32_t i = 0; i < e->count; i++) {
-            if (t->word[e->first + i] >= t->instructions) return 0;
-            memcpy(code + 4 + i * 16, t->instruction + (size_t)t->word[e->first + i] * 16, 16);
-        }
-        uint32_t token = e->count << 16 | 0x2078u;
-        memcpy(code, &token, 4);
-        t->hits++;
-        return 4 + e->count * 16;
+        if (e->text_size != size) return 0;
+        uint32_t bytes = sands_asm_table_code(t, e, code);
+        if (bytes) t->hits++;
+        return bytes;
     }
     return 0;
 }

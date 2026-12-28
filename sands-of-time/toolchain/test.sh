@@ -11,6 +11,8 @@ python3 -B src/test_splitflags.py
 python3 -B src/test_extended.py
 python3 -B src/test_shared_counts.py
 python3 -B src/test_warm_seed.py
+python3 -B src/test_recipe.py
+python3 -B src/test_bindings.py
 python3 -B src/test_vsh_table.py
 for test in test_vblank test_upload test_counter test_resident test_passes test_pso_policy test_overlay test_prewarm \
             test_pb_ring test_spike_diag test_gfx_settings test_graphicsmenu test_hwvideo test_fence test_uniforms test_shaders_bin \

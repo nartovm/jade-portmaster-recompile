@@ -1,5 +1,5 @@
 /* Included before ng_init. Only the renderer owner interns programs and
- * calls ng_pipeline, before the first encoder batch. Workers see immutable
+ * calls ng_pipeline, with the encoder idle. Workers see immutable
  * keys and do the actual driver compilation, just like live requests. */
 #include "prewarm.h"
 #include "shaders_bin.h"
@@ -9,6 +9,7 @@
 static SDL_GPUGraphicsPipeline *ng_pipeline(const NgPipelineKey *, int);
 static SDL_GPUGraphicsPipeline *ng_pipeline_build(const NgPipelineKey *, int, uint64_t);
 static int sands_compact_wait_mode(void);
+extern uint32_t sands_vsh_pack(const uint32_t *, uint32_t, const uint32_t **);
 
 static struct {
     int replaying;
@@ -197,12 +198,10 @@ static struct { uint32_t seen, compiled, failed; } sands_pre_ctx;
 static void sands_pretranslate_one(uint32_t id, const uint32_t *ins, uint32_t count, void *unused)
 {
     const uint32_t *words = NULL;
-    const uint8_t *inputs = NULL;
-    uint32_t ninputs = 0, pcount;
+    uint32_t pcount;
     NgTranslatedVertex *entry;
     (void)id; (void)unused;
-    for (uint32_t s = 0; s < count; s++) nv2a_vsh_set_instruction(s, ins + s * 4);
-    pcount = nv2a_vsh_pack_gpu(&words, &inputs, &ninputs);
+    pcount = sands_vsh_pack(ins, count, &words);
     if (!pcount) return;
     entry = ng_intern_vs(words, pcount, 0);
     if (!entry) return;
@@ -256,6 +255,90 @@ static void sands_warm_known(void)
     fprintf(stderr, seed.next ? "[SANDS] %u more pipelines known from the maps\n"
                               : "[SANDS] the list of map pipelines is from another build\n",
             sands_warm.queued - before);
+}
+#elif __has_include("recipe.bin")
+#include "recipe.h"
+static const unsigned char sands_recipe_data[] = {
+#embed "recipe.bin"
+};
+extern void sands_vsh_assembled(SandsShaderBinVisitor, void *, int);
+static void sands_recipe_one(uint32_t id, const uint32_t *ins, uint32_t count, void *ctx)
+{
+    const uint32_t *words = NULL;
+    (void)id;
+    count = sands_vsh_pack(ins, count, &words);
+    sands_recipe_match(ctx, words, count);
+}
+
+#ifdef NV097_RESOT_DIRECT_RECIPE
+/* Ownership goes to the game thread for the generator, then back to the
+ * executor with one command in the ring. Neither waits for the other. */
+static SandsRecipe *sands_to_make, *sands_made;
+int sands_warm_generate(void (*make)(uint32_t))
+{
+    SandsRecipe *r = __atomic_exchange_n(&sands_to_make, NULL, __ATOMIC_ACQUIRE);
+    if (!r) return 0;
+    for (uint32_t i = 0; i < r->programs; i++) {
+        const SandsRecipeName *missing = sands_recipe_missing(r, i);
+        if (missing && missing->key != UINT32_MAX) make(missing->key);
+    }
+    sands_vsh_assembled(sands_recipe_one, r, 1);
+    __atomic_store_n(&sands_made, r, __ATOMIC_RELEASE);
+    return 1;
+}
+
+static void sands_warm_generated(void)
+{
+    SandsRecipe *r = __atomic_exchange_n(&sands_made, NULL, __ATOMIC_ACQUIRE);
+    if (!r) return;
+    EnterCriticalSection(&s_hw.lock);  /* An idle present can also post a batch. */
+    if (s_ngc.async && !sands_warm.stop) {
+        ng_join();  /* The encoder also calls ng_pipeline and sees replaying. */
+        SDL_LockMutex(s_ngc.lock);
+        sands_warm.no_maps = 0;
+        SDL_UnlockMutex(s_ngc.lock);
+        sands_warm.replaying = sands_warm.maps = 1;
+        sands_recipe_visit(r, sands_warm_restore);
+        sands_warm.replaying = sands_warm.maps = 0;
+    }
+    LeaveCriticalSection(&s_hw.lock);
+    free(r);
+}
+#endif
+
+static void sands_warm_known(void)
+{
+    extern const char *xbox_path_get_game_dir(void);
+    extern int resot_path_kind(const char *, const char *, char *, size_t);
+    char path[2048];
+    const char *e = getenv("SANDS_WARM_SEED"), *cache = getenv("SANDS_VSH_CACHE");
+    if (e && *e == '0') return;
+    /* A damaged generator key can still look like a valid table entry. */
+    if (sizeof sands_recipe_data % 4 ||
+        sands_warm_hash(sands_recipe_data, sizeof sands_recipe_data) != SANDS_RECIPE_SUM) return;
+    SandsRecipe *r = sands_recipe_open(sands_recipe_data, sizeof sands_recipe_data);
+    if (!r) return;
+    if (resot_path_kind(xbox_path_get_game_dir(), "shaders.bin", path, sizeof path) == 1)
+        sands_shaders_bin_load(path, sands_recipe_one, r);
+    int assembled = !(cache && *cache == '0');
+    if (assembled) sands_vsh_assembled(sands_recipe_one, r, 0);
+    unsigned before = sands_warm.queued;
+    sands_warm.maps = 1;
+    unsigned draws = sands_recipe_visit(r, sands_warm_restore);
+    sands_warm.maps = 0;
+    fprintf(stderr, "[SANDS] recipe: %u pipelines (%u newly queued), %u of %u vertex programs\n",
+            draws, sands_warm.queued - before, r->found, r->programs);
+#ifdef NV097_RESOT_DIRECT_RECIPE
+    if (assembled && !getenv("SANDS_VSH_ENUM")) {
+        for (uint32_t i = 0; i < r->programs; i++) {
+            const SandsRecipeName *missing = sands_recipe_missing(r, i);
+            if (!missing || missing->key == UINT32_MAX) continue;
+            __atomic_store_n(&sands_to_make, r, __ATOMIC_RELEASE);
+            return;
+        }
+    }
+#endif
+    free(r);
 }
 #else
 static void sands_warm_known(void) {}
@@ -460,6 +543,10 @@ static void sands_warm_record(const NgPipelineKey *key)
 
 static void sands_warm_stop(void)
 {
+#ifdef NV097_RESOT_DIRECT_RECIPE
+    free(__atomic_exchange_n(&sands_to_make, NULL, __ATOMIC_ACQUIRE));
+    free(__atomic_exchange_n(&sands_made, NULL, __ATOMIC_ACQUIRE));
+#endif
     if (sands_warm.log.file) fclose(sands_warm.log.file);
     if (sands_warm.writer) SDL_DestroyMutex(sands_warm.writer);
     memset(&sands_warm, 0, sizeof sands_warm);

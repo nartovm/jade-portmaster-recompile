@@ -12,11 +12,13 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parent
-TEXT = {'.py', '.sh', '.c', '.h', '.inc', '.cpp', '.hlsl', '.cmake', '.txt', '.md', '.patch', '.json', '.xml', '.toml', '.ini', '.svg', '.bat', '.sums', '.S'}
+TEXT = {'.py', '.sh', '.c', '.h', '.inc', '.cpp', '.hlsl', '.cmake', '.txt', '.md', '.patch', '.json', '.xml', '.toml', '.ini', '.svg', '.bat', '.sums', '.S', '.recipe'}
 NAMES = {'.gitignore', '.gitattributes', 'pre-commit', 'LICENSE', 'Dockerfile', 'VERSION'}
 # How often each function of the game ran on the console: names and numbers.
 BINARY = {'sands-of-time/src/sands.profdata.xz'}
 LARGEST = 400 << 10
+# A list of pipelines names the game's programs by their sums and has room for nothing else.
+RECIPE = re.compile(r'#.{0,100}|program [0-9a-f]{16} \d{1,3} (disc|[0-9a-f]{1,5})|pixel( [0-9a-f]{1,8}){41}|draw( ([0-9a-f]{1,8}|-)){19}')
 
 GAME_FILES = re.compile(r'\.(xbe|bf|iso|xiso|bik|xmv|wma|xwb|uix|bin|img|gz|7z|rar|zip|ttf|png|jpe?g|bmp|ppm|elf|so|o)(\.|$)', re.I)
 MAGIC = (b'XBEH', b'MICROSOFT*XBOX*MEDIA', b'\x7fELF', b'\x89PNG', b'\xff\xd8\xff', b'PK\x03\x04', b'\x1f\x8b', b'RIFF', b'OggS')
@@ -98,6 +100,11 @@ def main():
             continue
         if AUTHORS.match(name):
             continue
+        if path.suffix == '.recipe':
+            bad += [(name, number, 'not a line of a list of pipelines') for number, line in enumerate(text.splitlines(), 1)
+                    if not RECIPE.fullmatch(line)]
+            if text.count('\npixel ') > 32:
+                bad.append((name, 0, 'too many states of the pixel combiners'))
         for number, line in enumerate(text.split('\n'), 1):
             bad += [(name, number, what) for what, pattern in PRIVATE if pattern.search(line)]
     found, lines, texts = from_the_game(names)

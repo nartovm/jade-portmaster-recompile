@@ -154,7 +154,10 @@ void sands_flush_profile(void)
 // SANDS_VSH_CACHE=0 assembles every time, SANDS_VSH_TABLE=0 leaves out the
 // built-in ones.
 #include "vsh_cache.h"
+#include "shaders_bin.h"
+#include <fcntl.h>
 #include <time.h>
+#define SANDS_ASM_PATH "vertex-assembly.bin"
 #if __has_include("vertex_programs.inc")
 #include "vertex_programs.inc"   // sands_vsh_table, from local/pgo (prepare.py)
 #else
@@ -176,7 +179,7 @@ const uint8_t *sands_vsh_cached(const void *text, uint32_t size, uint32_t *code_
     if (s_asm_on < 0) {
         const char *e = getenv("SANDS_VSH_CACHE"), *b = getenv("SANDS_VSH_TABLE");
         s_asm_on = !(e && *e == '0');
-        if (s_asm_on) sands_asm_load(&s_asm, "vertex-assembly.bin");
+        if (s_asm_on) sands_asm_load(&s_asm, SANDS_ASM_PATH);
         if (s_asm_on && !(b && *b == '0')) sands_asm_table(&s_asm_table, sands_vsh_table, sizeof sands_vsh_table);
         fprintf(stderr, "[SANDS] vertex programs: %u built in, %u kept from earlier runs%s\n",
                 s_asm_table.programs, s_asm.count, s_asm_on ? "" : " (off)");
@@ -192,6 +195,39 @@ void sands_vsh_keep(const void *text, uint32_t size, const void *code, uint32_t 
     if (s_asm_on > 0 && sands_asm_add(&s_asm, text, size, code, code_size))
         fprintf(stderr, "[SANDS] vertex program assembled in %.1f ms: %u bytes of text, %u instructions; %u kept, %u hits\n",
                 (vsh_now_us() - s_asm_asked) / 1000.0, size, (code_size - 4) / 16, s_asm.count, s_asm.hits);
+}
+
+/* Only the game thread owns s_asm. The executor reads its own copy at startup. */
+void sands_vsh_assembled(SandsShaderBinVisitor visit, void *ctx, int generated)
+{
+    uint32_t code[SANDS_ASM_CODE / 4];
+    SandsAsmCache *cache = &s_asm;
+    if (generated) {
+        /* The game can leave through _exit before the next loading screen. */
+        if (cache->added) {
+            int fd = open(cache->path, O_RDWR);
+            if (fd < 0 || fsync(fd)) perror(cache->path);
+            if (fd >= 0) close(fd);
+        }
+    } else {
+        SandsAsmTable table;
+        const char *b = getenv("SANDS_VSH_TABLE");
+        if (!(b && *b == '0') && sands_asm_table(&table, sands_vsh_table, sizeof sands_vsh_table)) {
+            for (uint32_t i = 0; i < table.programs; i++)
+                if (sands_asm_table_code(&table, &table.program[i], (uint8_t *)code))
+                    visit(i, code + 1, code[0] >> 16, ctx);
+        }
+        if (!(cache = calloc(1, sizeof *cache))) return;
+        sands_asm_load(cache, SANDS_ASM_PATH);
+    }
+    for (uint32_t i = 0; i < cache->count; i++) {
+        const SandsAsmEntry *e = &cache->entry[i];
+        /* The text before the instructions can have any length. */
+        memcpy(code, e->data + e->h.text_size, e->h.code_size);
+        visit(i, code + 1, code[0] >> 16, ctx);
+        if (!generated) free(e->data);
+    }
+    if (!generated) free(cache);
 }
 
 // SANDS_VSH_ENUM=<file of hexadecimal keys>: once, to make vertex-programs.bin
@@ -239,7 +275,6 @@ int sands_verbose(void)
 // and the rest has nothing to do. bl_power is 0 while the screen is lit.
 // SANDS_DARK=0 plays on in the dark.
 #include <glob.h>
-#include <fcntl.h>
 static _Atomic int s_dark;
 int sands_dark(void) { return atomic_load_explicit(&s_dark, memory_order_relaxed); }
 
@@ -277,4 +312,17 @@ uint64_t sands_dark_wait(void)
     start = SDL_GetTicksNS();
     while (sands_dark()) SDL_Delay(50);
     return (SDL_GetTicksNS() - start) / 1000;
+}
+
+/* Both passes use this private copy. Loading even one instruction in the
+ * live interpreter would forget the title's current program. */
+#include "recipe_vsh.inc"
+uint32_t sands_vsh_pack(const uint32_t *ins, uint32_t count, const uint32_t **words)
+{
+    const uint8_t *inputs;
+    uint32_t ninputs;
+    if (!count || count > NV2A_VSH_SLOTS) return 0;
+    for (uint32_t i = 0; i < count; i++) nv2a_vsh_set_instruction(i, ins + i * 4);
+    uint32_t packed = nv2a_vsh_pack_gpu(words, &inputs, &ninputs);
+    return packed <= count ? packed : 0;  /* FINAL must belong to this program. */
 }

@@ -18,17 +18,17 @@ for the model of the Xbox's sound chip.
 
 ## Controls
 
-The buttons do what their labels say; the console's menu can change that for
-each game. In the game, *Port Settings → Controls* assigns every action anew.
+The four buttons have their places on the Xbox pad, whatever letters the console
+prints on them. In the game, *Port Settings → Controls* assigns every action anew.
 
 | Button | Action |
 |--|--|
 | Left stick | Move |
 | Right stick | Camera; pressed, back behind the Prince |
-| A | Jump, confirm |
-| X | Sword |
-| Y | Dagger |
-| B | Cancel, let go |
+| B, the lower button | Jump, confirm |
+| Y, on the left | Sword |
+| X, the upper one | Dagger |
+| A, on the right | Cancel, let go |
 | R2 | Special: run along a wall, block |
 | L2 | Turn time back |
 | L1 | The wide view |
