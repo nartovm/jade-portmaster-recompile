@@ -118,24 +118,113 @@ typedef struct NgTranslatedVertex {""")
     return text
 
 
+def geometry(text):
+    """Keep the original slot, including the key-dependent seed of the index walk."""
+    signature = ('static inline ResotGeometryEntry *resot_geometry_slot(ResotGeometryCache *cache,'
+                 'const ResotGeometryKey *key,const uint16_t *indices)')
+    text = edit(text, signature, '''/* A direct record owns one immutable list. Its full digest is independent
+ * of the draw, but the sampled hash continues where the key hash left off. */
+typedef struct { uint64_t digest; uint32_t seed, slot; } SandsIndexHash;
+static inline ResotGeometryEntry *sands_geometry_slot(ResotGeometryCache *cache, const ResotGeometryKey *key,
+                                                      const uint16_t *indices, SandsIndexHash *saved)''')
+    loop = '    for(uint32_t i=0;i<key->indices;i+=step) hash=(hash^indices[i])*16777619u;'
+    text = edit(text, loop, '''    if (saved) {
+        if (saved->slot && saved->seed == hash) return &cache->entry[saved->slot - 1];
+        saved->seed = hash;
+    }
+''' + loop)
+    text = edit(text, '    return &cache->entry[hash&(RESOT_GEOMETRY_ENTRIES-1)];', '''    hash &= RESOT_GEOMETRY_ENTRIES - 1;
+    if (saved) saved->slot = hash + 1;
+    return &cache->entry[hash];
+}
+''' + signature + '''
+{
+    return sands_geometry_slot(cache, key, indices, NULL);''')
+    digest = 'sands_digest(0x243f6a8885a308d3ull, (const uint8_t *)idx, key->indices * 2u)'
+    text = edit(text, digest, 'sands_index_digest(key, idx)')
+    return edit(text, 'static inline void sands_geometry_digest(', '''static inline uint64_t sands_index_digest(const ResotGeometryKey *key, const uint16_t *idx)
+{
+    return ''' + digest + ''';
+}
+
+static inline void sands_geometry_digest(''')
+
+
+def ring(text):
+    text = edit(text, 'const NvDirectDraw *direct,ResotGeometryKey *key)',
+                'NvDirectDraw *direct,ResotGeometryKey *key,SandsDrawDigest *check)')
+    text = edit(text, 'ng_geometry_find(inputs,ninputs,form,g_nv2a_direct_draw,&geometry_key)',
+                'ng_geometry_find(inputs,ninputs,form,g_nv2a_direct_draw,&geometry_key,&check)')
+    return edit(text, '    return resot_geometry_slot(&s_ng.geometry,key,s_gpu.idx);', '''    SandsIndexHash *saved = NULL;
+    if (direct && direct->count == n) {
+        static int on = -1;
+        if (on < 0) { const char *e = getenv("SANDS_INDEX_HASH"); on = !(e && *e == '0'); }
+        if (on) {
+            saved = &direct->ring;
+            if (!saved->slot) saved->digest = sands_index_digest(key, s_gpu.idx);
+            check->indices = saved->digest;
+            check->indexed = 1;
+        }
+    }
+    return sands_geometry_slot(&s_ng.geometry, key, s_gpu.idx, saved);''')
+
+
+def room_uploads(text):
+    """A release travels with the uploads but has no pixels to count or free."""
+    text = edit(text, '    s_enc.queued_uploads++;', '    s_enc.queued_uploads += pixels != NULL;')
+    text = edit(text, '/* With the renderer: the other buffer sets go too. */',
+                '#include "roomtex.inc"\n/* With the renderer: the other buffer sets go too. */')
+    return edit(text, 'free(s_enc.set[k].uploads[i].pixels);', 'sands_room_cancel(&s_enc.set[k].uploads[i]);')
+
+
 def textures(text):
     def change(old, new):
         nonlocal text
         text = edit(text, old, new)
 
+    change('} NgTexture;\n', '} NgTexture;\n#include "ring_tags.h"\n')
+    change('    NgTexture textures[HW_MAX_TEXTURES];\n',
+           '    NgTexture textures[HW_MAX_TEXTURES];\n    SandsTextureTag tags[HW_MAX_TEXTURES];\n')
+    change('static int s_ng_last_tex_ui;', '''static int sands_texture_tags(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("SANDS_TEXTURE_TAGS"); on = !(e && *e == '0'); }
+    return on;
+}
+static uint32_t sands_tex_use(NgTexture *e)
+{
+    if (sands_texture_tags())
+        s_ng.tags[e - s_ng.textures] = (SandsTextureTag){sands_texture_address(&e->guest), s_hw.frame};
+    else e->used = s_hw.frame;
+    return s_hw.frame;
+}
+static int s_ng_last_tex_ui;''')
+    change('    slot = (t->offset >> 6)*2654435761u >> 22;\n    for (i = 0; i < 16; i++) {',
+           '    slot = (t->offset >> 6)*2654435761u >> 22;\n'
+           '    if (sands_texture_tags()) c = sands_tag_find(s_ng.textures, s_ng.tags, slot, t, &victim);\n'
+           '    else for (i = 0; i < 16; i++) {')
+    # Include the cross-frame memo hit and the assignment after replacement.
+    change('e->used = s_hw.frame; sands_tex_memo[k].frame', 'sands_tex_use(e); sands_tex_memo[k].frame')
+    if text.count('c->used = s_hw.frame;') != 4:
+        raise ValueError('Unexpected texture age updates')
+    text = text.replace('c->used = s_hw.frame;', 'sands_tex_use(c);')
     change('    int hd, ui;', '    unsigned packed;\n    int hd, ui;')
-    change('static int ng_init(const char *backend)', '#include "texture_formats.inc"\nstatic int ng_init(const char *backend)')
-    change('    s_ng.device = sands_device;', '    s_ng.device = sands_device;\n    sands_probe_formats(s_ng.device);')
+    # Keep the same branches in the profiled texture lookup when the
+    # decision to release an image moves out of line.
+    change('    int reuse_image = 0;', '    bool reuse_image = false;')
+    change('static int ng_init(const char *backend)', '''#include "texture_formats.inc"
+static int s_pack_on;
+static uint32_t *sands_pack_begin(const Texture *t, uint32_t *levels, unsigned *kind);
+static int ng_init(const char *backend)''')
+    change('    s_ng.device = sands_device;', '''    s_ng.device = sands_device;
+    sands_probe_formats(s_ng.device);
+    s_pack_on = RESOT_RUNTIME_RETAIL && s_ng.active == 100 && sands_env_on("SANDS_ROOM_PACK");''')
     change('    if (reuse_image && (c->up_w != w || c->up_h != h || c->up_levels != levels)) reuse_image = 0;',
            '''    /* The readback diagnostic needs its BGRA source until submission.
      * Keep cube layer offsets four-byte aligned, including tiny faces. */
-    unsigned kind = SANDS_BGRA8;
     size_t pixels = (size_t)w * h * layers;
     if (!c->ui && !s_ng.texture_probe && !sands_gfx_tex_max() && (!t->cube || !(w*h & 1u)))
         kind = sands_texture_kind(t->color, px, pixels, sands_supported[!!t->cube][levels > 1]);
-    if (reuse_image && (c->up_w != w || c->up_h != h || c->up_levels != levels || c->packed != kind))
-        reuse_image = 0;
-    c->packed = kind;
     if (!s_ng.texture_probe) {
         sands_pack_texture(px, pixels, kind);
         /* Trim once after all reductions, so large original BGRA buffers
@@ -145,13 +234,28 @@ def textures(text):
             uint32_t *smaller = (uint32_t *)realloc(px, kept);
             if (smaller) px = smaller;
         }
-    }
-    sands_spike_add_ns(&s_spike.tex_dec_ns, sands_mono_ns() - _td0);''')
+    }''')
+    # Only ordinary world textures can skip recognition, scaling and probing.
+    first = text.index('    px = (uint32_t *)malloc((size_t)t->width*t->height*layers*4);')
+    last = text.index('    if (sands_room_release_now(c, reuse_image))', first)
+    decode = text[first:last]
+    change(decode, '''    unsigned kind = SANDS_BGRA8;
+    if (s_pack_on && !is_ui && (px = sands_pack_begin(t, &levels, &kind))) {
+        w = t->width; h = t->height;
+        if (c->hd) reuse_image = 0;
+        c->sheet = c->ui = c->hd = c->glow.known = 0;
+    } else {
+''' + ''.join('    ' + line for line in decode.splitlines(True)) + '''    }
+    if (reuse_image && (c->up_w != w || c->up_h != h || c->up_levels != levels || c->packed != kind))
+        reuse_image = 0;
+    sands_spike_add_ns(&s_spike.tex_dec_ns, sands_mono_ns() - _td0);
+''')
     change('''    if (!reuse_image) c->image = ng_image(w, h, t->cube, levels,
         SDL_GPU_TEXTUREUSAGE_SAMPLER | (levels > 1 ? SDL_GPU_TEXTUREUSAGE_COLOR_TARGET : 0),
         SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM);
     ng_upload_cycle(c->image, px, w, h, layers, levels > 1, reuse_image);''',
-           '''    if (!reuse_image) {
+           '''    c->packed = kind;
+    if (!reuse_image) {
         uint64_t create_start = sands_mono_ns();
         c->image = sands_sampled_image(s_ng.device, w, h, t->cube, levels, sands_formats[kind]);
         if (!c->image) ng_fail("create sampled image");

@@ -1,9 +1,8 @@
 # Changes
 
-## 0.8 — 28 December 2026
+## The Sands of Time 0.8 — 29 December 2026
 
-The first public version. Only *The Sands of Time* can be built; *Warrior Within*
-and *The Two Thrones* have a folder each and nothing in it yet.
+The first public version, and the first game of the repository.
 
 - One command from the image of your own Xbox disc to a PortMaster port: on Windows
   with an archive that has everything in it but the game, on Ubuntu 26.04, or in a
@@ -13,6 +12,8 @@ and *The Two Thrones* have a folder each and nothing in it yet.
 - Objects behind walls, off the screen or turned away are left out before the game
   spends time on them. An effect that fills a hall, or an object whose box in
   the game's data is wrong, no longer fools the search.
+- Fewer stops in the first seconds of a room. Its textures are unpacked on three cores
+  at once, and SDL no longer moves the ones that stay from block to block meanwhile.
 - An even pace: water, flames and swinging ropes move at the speed of the Xbox at any
   frame rate.
 - Textures of the last room no longer stay on the walls of the next one, and stains

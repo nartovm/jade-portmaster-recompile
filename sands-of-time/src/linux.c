@@ -279,6 +279,34 @@ static _Atomic int s_dark;
 int sands_dark(void) { return atomic_load_explicit(&s_dark, memory_order_relaxed); }
 
 #include "stall.inc"
+#include "freeze.h"
+
+/* Read even a half-updated guest pointer without taking a renderer lock. */
+uint32_t sands_freeze_word(const volatile void *at)
+{
+    uint32_t word;
+    return freeze_read(&word, (const void *)at, sizeof word) ? word : UINT32_MAX;
+}
+
+static void freeze_poll(uint64_t now)
+{
+    static SandsFreeze watch;
+    uint64_t flip = atomic_load_explicit(&sands_flip_counter, memory_order_acquire);
+    if (now < flip + STALL_NS) return;
+    /* The interval containing the close is precisely the one we want.
+     * [STALL] skips it and waits for a flip to print its samples. */
+    if (!freeze_due(&watch, now, flip, !sands_dark() && atomic_load(&s_movie) != UINT64_MAX && resot_scene_level())) return;
+    if (atomic_load(&sands_flip_counter) != flip) return;
+    extern void sands_freeze_queues(void);
+    extern void sands_freeze_fences(void);
+    int title = 0;
+    if (atomic_load(&s_ready)) sscanf(s_stat_path, "/proc/self/task/%d/stat", &title);
+    fprintf(stderr, "[FREEZE] no flip for %" PRIu64 " ms, title frame=%u\n",
+            (now - watch.reported) / 1000000, SANDS_TRACK_LOAD(&g_sands_heap_track.frame));
+    sands_freeze_queues();
+    sands_freeze_fences();
+    freeze_threads(stderr, stall_name, title);
+}
 
 int sands_watch_screen(void)            // the main loop, every few ms
 {
@@ -291,6 +319,7 @@ int sands_watch_screen(void)            // the main loop, every few ms
     int dark;
     if (now < next) return sands_dark();
     next = now + 250;
+    freeze_poll(counter);
     if (fd == -2) {
         const char *e = getenv("SANDS_DARK");
         glob_t found = {0};

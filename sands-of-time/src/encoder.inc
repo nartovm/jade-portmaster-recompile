@@ -94,6 +94,8 @@ static void sands_wait_set(int k)
     SDL_UnlockMutex(s_enc.lock);
 }
 
+#include "roompack.inc"
+
 /* Texture uploads in queue order. The executor used to wait for the encoder
  * before each one (~17 ms a frame on the first street, mostly the texture
  * cache cycling a changed texture); now it transfers pixel ownership,
@@ -104,6 +106,13 @@ static void sands_wait_set(int k)
 static void sands_run_uploads(SandsUpload *u, uint32_t n)
 {
     for (uint32_t i = 0; i < n; i++) {
+#if RESOT_RUNTIME_RETAIL
+        if (s_pack_on && u[i].pixels) {
+            uint32_t used = n-i >= 4 ? sands_pack_batch(u+i, n-i) : 0;
+            if (used) { i += used-1; continue; }
+            sands_pack_wait(&s_pack, u[i].pixels);
+        }
+#endif
         ng_upload_now(u[i].image, u[i].pixels, u[i].w, u[i].h, u[i].layers, u[i].mips, u[i].cycle, u[i].bpp);
         free(u[i].pixels);
         u[i].pixels = NULL;
@@ -785,6 +794,7 @@ static void sands_encoder_forget(void)
     s_enc.pending_front = NULL;
     ng_join();
     sands_late_forget();
+    if (s_pack.count) sands_pack_stop(&s_pack);
     for (int k = 0; k < SANDS_SETS; k++) {
         for (uint32_t i = 0; i < s_enc.set[k].nuploads; i++) free(s_enc.set[k].uploads[i].pixels);
         free(s_enc.set[k].uploads);
@@ -863,4 +873,22 @@ static void sands_encoder_stats(uint32_t frames)
     a = s_enc.async_flushes; s = s_enc.sync_flushes; p = s_enc.async_presents;
     u = s_enc.queued_uploads; ub = s_enc.upload_bytes;
     aq = s_enc.acquire_ns; sb = s_enc.submit_ns; en = s_enc.encode_ns;
+}
+
+/* Only after five seconds without a flip. The owner of either queue
+ * may have stopped with its lock held. Read the fixed slots in place. */
+void sands_freeze_queues(void)
+{
+    extern uint32_t sands_freeze_word(const volatile void *);
+    fprintf(stderr, "[FREEZE] frame=%u draws=%u resident=%u vis=%u vb=%u ib=%u"
+            " cur=%u head=%u batches=%u s_enc.busy=%d sands_room_bytes=%u\n",
+            sands_freeze_word(&s_hw.frame), sands_freeze_word(&s_ng.queued_count),
+            sands_freeze_word(&s_ng.res_upload_count), sands_freeze_word(&s_ng.vis_event_count),
+            sands_freeze_word(&s_ng.vertex_offset), sands_freeze_word(&s_ng.index_offset),
+            sands_freeze_word(&s_enc.cur), sands_freeze_word(&s_enc.head), sands_freeze_word(&s_enc.count),
+            SDL_GetAtomicInt(&s_enc.busy), atomic_load_explicit(&s_room_bytes, memory_order_relaxed));
+    for (int k = 0; k < SANDS_SETS; k++)
+        fprintf(stderr, "[FREEZE] set=%d uploads=%u pending=%u batch_uploads=%u batch_draws=%u\n",
+                k, sands_freeze_word(&s_enc.set[k].nuploads), sands_freeze_word(&s_enc.pending[k]),
+                sands_freeze_word(&s_enc.batch[k].nuploads), sands_freeze_word(&s_enc.batch[k].queued_count));
 }

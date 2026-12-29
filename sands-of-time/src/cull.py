@@ -1,6 +1,7 @@
 """Single draws that cannot change a pixel are left out (cull.h, cull.inc)."""
 
 
+# For a mesh.h that does not include cull.h: the ports of the other two games.
 PAST = '''#ifndef SANDS_CULL_PAST
 #define SANDS_CULL_PAST
 typedef struct { uint32_t hidden, seen, run; } SandsCullPast;          /* cull.h */
@@ -15,7 +16,7 @@ def once(text, old, new):
 
 
 def direct_h(text):
-    text = once(text, '#include "writetrack.h"\n', '#include "writetrack.h"\n' + PAST)
+    text = once(text, '#include "writetrack.h"\n', '#include "writetrack.h"\n#include "cull.h"\n')
     text = once(text, 'typedef struct NvDirectResident {\n',
                 'typedef struct NvDirectResident {\n    float box[6];             /* Sands: of its vertices, in their own coordinates (cull.inc) */\n'
                 '    uint8_t boxed;            /* 0 not looked at, 1 there is one, 2 there is none */\n'
@@ -24,7 +25,8 @@ def direct_h(text):
                 'typedef struct {\n    uint32_t prim, count;\n    uint16_t lo, hi;\n'
                 '    SandsCullPast past;       /* Sands: whether something hid it */\n'
                 '    uint16_t front;           /* the triangle that last showed its front */\n'
-                '    uint16_t part;            /* and the smaller box that was last seen */\n')
+                '    uint16_t part;            /* and the smaller box that was last seen */\n'
+                '    SandsCullBack back;       /* last view that saw only backs */\n')
 
 
 def native(text):

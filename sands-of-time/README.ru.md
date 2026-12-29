@@ -60,13 +60,13 @@
 | Система | Vulkan | Wayland | Звук | glibc | |
 |---|---|---|---|---|---|
 | [Arch R 3.2.0](https://github.com/archr-linux/Arch-R/releases/tag/v3.2.0) для оригинальных консолей, драйвер видеочипа *libmali* | да | да | да | да | **работает**: на ней порт и сделан |
-| [ROCKNIX](https://github.com/ROCKNIX/distribution) от 2 декабря 2026 года, драйвер видеочипа *libmali* | да, тот же g29p1 | да | должен быть | да | не проверяли, но шансов больше всего: похоже, там есть всё |
+| [ROCKNIX](https://github.com/ROCKNIX/distribution) от 2 декабря 2026 года, драйвер видеочипа *libmali* | да, тот же g29p1 | да | да | да | пока не готово: игра запускается, собирает шейдеры и идёт, но стики отзываются только в малой части своего хода |
 | [dArkOS4Clone](https://github.com/lcdyk0517/arkos4clone) с ноября 2026 года, ядро 5.10 | да, тот же g29p1 | нет | ALSA | да | пока нет: сначала порт надо научить KMS/DRM и ALSA |
 | [dArkOS](https://github.com/christianhaitian/dArkOS) и её варианты для R36S, ядро 4.4 | для этого чипа нет | нет | ALSA | да | нет: то же самое, и ещё нет Vulkan. Его может дать система с ядром 5.10 |
 | [ArkOS для R36S](https://github.com/AeolusUX/ArkOS-R3XS) | нет | нет | ALSA | 2.30 | нет: не хватает всего |
 | [AmberELEC](https://github.com/AmberELEC/AmberELEC) | нет | нет | не смотрели | да | нет |
 
-На консоли проверена только первая строка. Остальное взято 25 декабря 2026 года из исходников
+На консоли проверены только первые две строки. Остальное взято 25 декабря 2026 года из исходников
 и описаний выпусков этих систем, а они быстро меняются. Если попробуете какую-нибудь из них,
 расскажите в issue, что вышло.
 
@@ -127,8 +127,8 @@ sudo apt-get install clang-21 lld llvm-21-dev pkgconf e2fsprogs curl unzip \
 `dist/ports/sandsoftime`. Для версии 0.8 они такие:
 
 ```
-sands.aarch64   d7df86e7d7352041e2b124a1e1baaa09aa9df8fce7b97bcf6f475029b478c3d0
-libSDL3.so.0    26ffa3c2c2db2166c6d1dd67416870f4eb2efba863ee8be5756b0e4c265431a0
+sands.aarch64   1965ae8145b505bf15dfd5c8b59c56a5473842e66e3f537aaf88ebaf650290b3
+libSDL3.so.0    d4b8ce9ec2fb7f935445ed0eec8ab301ea2b93b8cd16aeadef6fe3e26f11cc83
 ```
 
 Без контейнера на Ubuntu 26.04 они те же, пока там Clang 21.1.8. С другой версией

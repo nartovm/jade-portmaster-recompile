@@ -62,13 +62,13 @@ And PortMaster, two sticks, a 640×480 screen and 1 GB of memory.
 | System | Vulkan | Wayland | Sound | glibc | |
 |---|---|---|---|---|---|
 | [Arch R 3.2.0](https://github.com/archr-linux/Arch-R/releases/tag/v3.2.0) for original consoles, GPU driver *libmali* | yes | yes | yes | yes | **works**: the port was made on it |
-| [ROCKNIX](https://github.com/ROCKNIX/distribution) from 2 December 2026, GPU driver *libmali* | yes, the same g29p1 | yes | should be | yes | not tried, and the likeliest to work: everything seems to be there |
+| [ROCKNIX](https://github.com/ROCKNIX/distribution) from 2 December 2026, GPU driver *libmali* | yes, the same g29p1 | yes | yes | yes | not ready: the game starts, prepares its shaders and plays, but the sticks answer only in a small part of their way |
 | [dArkOS4Clone](https://github.com/lcdyk0517/arkos4clone) from November 2026, kernel 5.10 | yes, the same g29p1 | no | ALSA | yes | not yet: the port has to learn KMS/DRM and ALSA first |
 | [dArkOS](https://github.com/christianhaitian/dArkOS) and its versions for the R36S, kernel 4.4 | not on this chip | no | ALSA | yes | no: as above, and there is no Vulkan. A system with kernel 5.10 can bring it |
 | [ArkOS for the R36S](https://github.com/AeolusUX/ArkOS-R3XS) | no | no | ALSA | 2.30 | no: all four are missing |
 | [AmberELEC](https://github.com/AmberELEC/AmberELEC) | no | no | not looked at | yes | no |
 
-Only the first line was tried on a console. The others come from the sources and
+Only the first two lines were tried on a console. The others come from the sources and
 release notes of those systems, read on 25 December 2026, and they change quickly.
 If you try one, please say in an issue how it went.
 
@@ -131,8 +131,8 @@ byte, on Windows and in the container on Linux. The build prints the SHA-256 sum
 of the two files in `dist/ports/sandsoftime`. For version 0.8 they are:
 
 ```
-sands.aarch64   d7df86e7d7352041e2b124a1e1baaa09aa9df8fce7b97bcf6f475029b478c3d0
-libSDL3.so.0    26ffa3c2c2db2166c6d1dd67416870f4eb2efba863ee8be5756b0e4c265431a0
+sands.aarch64   1965ae8145b505bf15dfd5c8b59c56a5473842e66e3f537aaf88ebaf650290b3
+libSDL3.so.0    d4b8ce9ec2fb7f935445ed0eec8ab301ea2b93b8cd16aeadef6fe3e26f11cc83
 ```
 
 On Ubuntu 26.04 without a container they are the same as long as its Clang is 21.1.8.

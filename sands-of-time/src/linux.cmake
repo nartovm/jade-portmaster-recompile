@@ -16,7 +16,7 @@ function(sands_config name)
         "${RESOT_ROOT}/port/third_party/xboxrecomp/include/xbox"
         "${native_shaders}" "${SDL_SRC}/include" "${RESOT_ROOT}/port/render")
     target_compile_options(${name} PRIVATE -fwrapv -fsigned-char -ffp-contract=off -fno-strict-aliasing
-        -O2 -ffunction-sections -fdata-sections -w)
+        -O2 -ffunction-sections -fdata-sections)
     # Atomics in place: Cortex-A35 has no LSE, for which the library's
     # out-of-line versions look every time.
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
@@ -28,6 +28,13 @@ function(sands_config name)
         target_compile_options(${name} PRIVATE -fprofile-generate)
     elseif(SANDS_PGO STREQUAL "use")
         target_compile_options(${name} PRIVATE "-fprofile-use=${SANDS_PGO_DATA}")
+    endif()
+    # No warnings about lifted code but one: a function that changed since the
+    # profile was taken loses it, is laid out as cold code and runs slower.
+    if(SANDS_PGO STREQUAL "use")
+        target_compile_options(${name} PRIVATE -Wno-everything -Wbackend-plugin "SHELL:-mllvm -pgo-warn-missing-function")
+    else()
+        target_compile_options(${name} PRIVATE -w)
     endif()
     # A static function goes into the profile by its file's name alone, not by
     # the folder of this copy: sands.profdata.xz serves a build anywhere.

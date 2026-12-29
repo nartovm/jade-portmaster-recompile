@@ -1,0 +1,46 @@
+--- a/SDL_gpu_vulkan.c
++++ b/SDL_gpu_vulkan.c
+@@ -1242,7 +1242,7 @@
+     Uint32 uniformBufferPoolCapacity;
+     Uint64 frameIndex;
+     SDL_AtomicInt memoryAllocations, memoryFrees;
+-    bool sandsReportBlocks, sandsImageTrace;
++    bool sandsReportBlocks, sandsImageTrace, sandsDefrag;
+     bool sandsVertexTextures; // vertex programs may read textures: barriers name their stage too
+     Uint32 sandsPassInterval, sandsPassNumber;
+     VulkanTexture *sandsIdle[32]; // allocatorLock, including retirement and checkout
+@@ -2171,9 +2171,15 @@
+             return 1;
+         }
+ 
+-        // No suitable free regions exist, allocate a new memory region
++        // No suitable free regions exist, allocate a new memory region.
++        // Moving the images of half-empty blocks together starts here, when a
++        // new room of the game asks for memory, and then takes a block a
++        // frame: 20 to 80 images made anew and copied in each of the room's
++        // first 6 to 21 frames, while the marked blocks may not be used. The
++        // blocks are three quarters full, so little is won. Left alone, their
++        // holes take the textures of the next room.
+         if (
+-            !upload && renderer->allocationsToDefragCount == 0 &&
++            renderer->sandsDefrag && !upload && renderer->allocationsToDefragCount == 0 &&
+             !renderer->defragInProgress) {
+             // Mark currently fragmented allocations for defrag
+             VULKAN_INTERNAL_MarkAllocationsForDefrag(renderer);
+@@ -5392,6 +5398,7 @@
+ static void SandsStartPresent(VulkanRenderer *renderer)
+ {
+     renderer->sandsReportBlocks = SDL_GetHintBoolean("SANDS_TEST_BLOCKS", false);
++    renderer->sandsDefrag = SDL_GetHintBoolean("SANDS_DEFRAG", false);
+     renderer->sandsVertexTextures = !SDL_GetHintBoolean("SANDS_VERTEX_AHEAD", true);
+     renderer->sandsImageTrace = SDL_GetHintBoolean("SANDS_IMAGE_TRACE", false);
+     const char *interval = SDL_GetHint("SANDS_PASS_TRACE");
+@@ -11916,6 +11923,8 @@
+         renderer->allocationsToDefrag[indexToDefrag] = renderer->allocationsToDefrag[renderer->allocationsToDefragCount - 1];
+     }
+     renderer->allocationsToDefragCount -= 1;
++    SDL_Log("[SANDS] defrag: %u pieces, %u of %u KiB, %u blocks left", allocation->usedRegionCount,
++            (Uint32)(allocation->usedSpace >> 10), (Uint32)(allocation->size >> 10), renderer->allocationsToDefragCount);
+ 
+     /* For each used region in the allocation
+      * create a new resource, copy the data

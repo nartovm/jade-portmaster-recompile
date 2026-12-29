@@ -165,12 +165,39 @@ static int sands_cull_turn(void)
 /* Whether a list shows only backs that the chip leaves out. */
 static int sands_cull_backs(const SandsCullRows *rows, NvDirectDraw *direct)
 {
+    static int on = -1;
     const VertexAttr *at = &s_gpu.attr[0];
     if (!s_hw.cull_enable || s_hw.nocull || (s_hw.cull_face != 0x404 && s_hw.cull_face != 0x405) || (s_gpu.prim != 5 && s_gpu.prim != 6) ||
         at->type != 2 || at->size != 3 || !at->stride || !at->offset) return 0;
     /* fronts are counterclockwise with 0x901; 0x405 leaves out the backs */
-    return sands_cull_turned(rows, (const uint8_t *)xbox_GetMemoryOffset() + at->offset, at->stride, s_gpu.idx, s_gpu.idx_count,
-                             s_gpu.prim == 6, (s_hw.front_face == 0x901) == (s_hw.cull_face == 0x405) ? -1 : 1, &direct->front);
+    const int front = (s_hw.front_face == 0x901) == (s_hw.cull_face == 0x405) ? -1 : 1;
+    if (on < 0) { const char *e = getenv("SANDS_CULL_BACKS"); on = !(e && *e == '0'); }
+    SandsTrack *track = &g_sands_track;
+    SandsCullBack *back = &direct->back;
+    const int save = on && track->view[0] && direct->prim == s_gpu.prim && direct->count == s_gpu.idx_count;
+    const uint32_t stamp = save ? SANDS_TRACK_LOAD(&track->clock) : 0;
+    if (save && back->front == front && back->offset == at->offset && back->stride == at->stride &&
+        !memcmp(&back->rows, rows, sizeof *rows)) {
+        if (stamp == back->stamp) return 1;
+        const uint32_t range[1][2] = {{at->offset + direct->lo * at->stride, (direct->hi - direct->lo) * at->stride + 12}};
+        if (sands_track_clean(track, range, 1, &back->stamp)) return 1;
+        back->front = 0;
+    }
+    if (!sands_cull_turned(rows, (const uint8_t *)xbox_GetMemoryOffset() + at->offset, at->stride,
+                           s_gpu.idx, s_gpu.idx_count, s_gpu.prim == 6, front, &direct->front)) return 0;
+    /* Only the executor closes pages. If they are closed after the walk
+     * and none opened during it, the positions were protected throughout.
+     * A resident hit alone can be from the same pushbuffer segment. */
+    if (save && !(stamp & 1)) {
+        const uint64_t lo = at->offset + (uint64_t)direct->lo * at->stride;
+        const uint64_t end = at->offset + (uint64_t)direct->hi * at->stride + 12;
+        if (lo < track->base || end > (uint64_t)track->base + SANDS_TRACK_BYTES) return 1;
+        for (uint32_t p = (lo - track->base) >> SANDS_TRACK_SHIFT; p <= (end - 1 - track->base) >> SANDS_TRACK_SHIFT; p++)
+            if (!SANDS_TRACK_LOAD(&track->closed[p])) return 1;
+        if (SANDS_TRACK_LOAD(&track->clock) == stamp)
+            *back = (SandsCullBack){at->offset, at->stride, stamp, front, *rows};
+    }
+    return 1;
 }
 static const SandsCullParts *sands_cull_parts(const NvDirectResident *r, uint32_t budget);
 /* Whether a mesh whose one box shows somewhere is hidden piece by piece. */

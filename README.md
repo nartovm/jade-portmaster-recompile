@@ -1,20 +1,22 @@
-# Prince of Persia for PortMaster, recompiled from your own Xbox discs
+# Jade games for PortMaster, recompiled from your own discs
 
-**Version 0.8**
+Jade is the engine Ubisoft made for *Beyond Good & Evil* and then used for the
+*Prince of Persia* trilogy. This repository turns Xbox games of that engine into
+native programs for small ARM handhelds. There is no emulator inside: the game's
+own code is translated from x86 to C on your computer, compiled for the console,
+and drawn by its GPU through Vulkan.
 
-The Xbox games as native programs for small ARM handhelds. There is no emulator
-inside: the game's own code is translated from x86 to C on your computer,
-compiled for the console, and drawn by its GPU through Vulkan.
-
-**There is no game here, and no built copy of one.** This repository has the
-recipe: scripts that turn the image of your own Xbox disc into a port, and all
-we wrote to make it run well on four small cores and 1 GB of memory.
+**You need the original disc.** There is no game here, no built copy of one, and
+nothing of the engine. The repository has the recipe: scripts that turn the image
+of your own Xbox disc into a port, and all we wrote to make it run well on four
+small cores and 1 GB of memory. Without the disc there is nothing to start.
 
 | Game | Folder | State |
 |---|---|---|
-| The Sands of Time (2003) | [sands-of-time](sands-of-time/) | **0.8**: build it and play. 640×480, 30 to 59 frames a second depending on the room |
-| Warrior Within (2004) | [warrior-within](warrior-within/) | not here yet, only a place for it |
-| The Two Thrones (2005) | [the-two-thrones](the-two-thrones/) | not here yet, only a place for it |
+| Prince of Persia: The Sands of Time (2003) | [sands-of-time](sands-of-time/) | **0.8**: build it and play. 640×480, 30 to 59 frames a second depending on the room |
+
+Every game has a folder of its own with its own scripts, page and version. Others
+may follow; none is here yet, and there is no date.
 
 *По-русски: [README.ru.md](README.ru.md)*
 
@@ -24,7 +26,7 @@ we wrote to make it run well on four small cores and 1 GB of memory.
 |---|---|---|
 | **Disc** | The American Xbox release (NTSC-U) of *The Sands of Time*, as an image of the whole disc | Other regions, other platforms, images with parts cut out. The scripts check and stop |
 | **Computer** | Windows 10 and 11: an archive with everything in it. Linux on an x86-64 processor: Ubuntu 26.04 directly, any other in a container (Docker) | macOS; computers with an ARM processor |
-| **Console** | R36S (RK3326, 1 GB) with **Arch R 3.2.0** | ArkOS and dArkOS: they have no Vulkan for this chip or no Wayland desktop. ROCKNIX seems to have everything, but nobody has tried. [System by system](sands-of-time/README.md#the-console) |
+| **Console** | R36S (RK3326, 1 GB) with **Arch R 3.2.0** | ArkOS and dArkOS: they have no Vulkan for this chip or no Wayland desktop. On ROCKNIX the game starts, but the sticks do not work right yet. [System by system](sands-of-time/README.md#the-console) |
 
 The [page of the game](sands-of-time/README.md#what-you-need) has the details and the
 reasons.
@@ -45,7 +47,7 @@ unpack it, put your disc image beside `build.bat` and start it. **On Linux:**
 
 ```sh
 git clone <this repository>
-cd prince-of-persia-portmaster-recompile/sands-of-time
+cd jade-portmaster-recompile/sands-of-time
 ./build-docker.sh "/path/to/your disc.iso"     # any Linux with Docker
 ./build.sh "/path/to/your disc.iso"            # or this one, on Ubuntu 26.04
 ```
@@ -96,6 +98,7 @@ not be here: files of the game, its texts, lines of its translated code,
 pictures, home addresses and keys. Bug reports are welcome; please leave saved
 games and the built program out of them.
 
-*Prince of Persia* and *The Sands of Time* are trademarks of Ubisoft
-Entertainment. This is a fan project with no connection to Ubisoft, Microsoft or
-the PortMaster team.
+*Prince of Persia*, *The Sands of Time* and *Beyond Good & Evil* are trademarks of
+Ubisoft Entertainment, and Jade is the name of its engine. They only say here which
+games this is for. This is a fan project with no connection to Ubisoft, Microsoft
+or the PortMaster team.

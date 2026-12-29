@@ -418,3 +418,124 @@ with tempfile.TemporaryDirectory() as work:
                    input=source, text=True, check=True)
     subprocess.run([exe], check=True, timeout=10)
 print('Staged BlockOnTime, upload ownership and 100000 texture methods passed')
+
+# Run the executor's actual lookups with and without the two direct-record
+# shortcuts. Count triangle walks so the test also catches a perpetual miss.
+end = pb.index('} VertexAttr;') + len('} VertexAttr;')
+cull = (kernel / 'cull.inc').read_text()
+source = r'''
+#include <assert.h>
+#include "nv2a_direct.h"
+''' + pb[pb.rindex('typedef struct {', 0, end):end] + r'''
+static struct { int geometry_enabled; ResotGeometryCache geometry; } s_ng = {.geometry_enabled = 1};
+static struct { int cull_enable, nocull; uint32_t cull_face, front_face; } s_hw = {1, 0, 0x405, 0x901};
+static struct {
+    VertexAttr attr[16];
+    float imm_attr[16][4];
+    uint32_t prim, idx_count, inline_active;
+    uint16_t *idx;
+} s_gpu;
+static _Alignas(SANDS_TRACK_PAGE) uint8_t mem[3 * SANDS_TRACK_PAGE];
+static uintptr_t xbox_GetMemoryOffset(void) { return (uintptr_t)mem; }
+static int hw_mem_ok(uint32_t at, uint32_t n) { return at <= sizeof mem && n <= sizeof mem - at; }
+SandsTrack g_sands_track;
+static unsigned walks;
+#define sands_cull_turned(...) (++walks, sands_cull_turned(__VA_ARGS__))
+''' + function(cull, 'static int sands_cull_backs(') + function(native, 'static ResotGeometryEntry *ng_geometry_find(') + r'''
+static void indices(int on)
+{
+    uint16_t ix[513];
+    const uint8_t input = 0;
+    s_gpu.idx = ix; s_gpu.prim = 5;
+    s_gpu.attr[0] = (VertexAttr){64, 2, 3, 12};
+    for (uint32_t n = 3; n <= 513; n++) {
+        NvDirectDraw d = {.prim = 5, .count = n, .hi = 255};
+        s_gpu.idx_count = n;
+        for (uint32_t i = 0; i < n; i++) ix[i] = rand() % 256;
+        ix[0] = 0; ix[n - 1] = 255;
+        for (int pass = 0; pass < 6; pass++) {
+            ResotGeometryKey key;
+            SandsDrawDigest check = {0};
+            const uint32_t form = pass < 2 ? 16 : 32;
+            NvDirectDraw *record = pass == 5 ? NULL : &d;
+            if (pass == 4) d.count++;             /* only a complete record owns this list */
+            ResotGeometryEntry *e = ng_geometry_find(&input, 1, form, record, &key, &check);
+            assert(e && e == resot_geometry_slot(&s_ng.geometry, &key, ix));
+            assert(check.indexed == (on && pass < 4));
+            if (pass == 1 || pass == 3) {
+                assert(resot_geometry_match(e, &key, ix, mem, 1, &check));
+                assert(!resot_geometry_match(e, &key, ix, mem, 2, &check));
+            }
+            assert(resot_geometry_store(&s_ng.geometry, e, &key, ix, mem, &check));
+            e->generation = 1;
+            assert(resot_geometry_match(e, &key, ix, mem, 1, &(SandsDrawDigest){0}));
+            mem[64] ^= 1;
+            assert(!resot_geometry_match(e, &key, ix, mem, 1, &(SandsDrawDigest){0}));
+            mem[64] ^= 1;
+            if (pass == 3 && n >= 128) {
+                /* A new record differs only at an index the slot hash skips. */
+                NvDirectDraw other = {.prim = 5, .count = n, .hi = 255};
+                SandsDrawDigest fresh = {0};
+                uint16_t changed[513];
+                memcpy(changed, ix, n * 2);
+                changed[1] ^= 1;
+                s_gpu.idx = changed;
+                assert(ng_geometry_find(&input, 1, form, &other, &key, &fresh) == e);
+                assert(!resot_geometry_match(e, &key, changed, mem, 1, &fresh));
+                s_gpu.idx = ix;
+            }
+        }
+    }
+}
+static void backs(int on)
+{
+    uint16_t ix[] = {0, 1, 2};
+    NvDirectDraw d = {.prim = 5, .count = 3, .hi = 2};
+    SandsCullRows r = {{1,0,0,0}, {0,1,0,0}, {0,0,1,0}};
+    const uint32_t range[1][2] = {{SANDS_TRACK_PAGE - 12, 36}};
+    float p[3][3] = {{0,0,1}, {1,0,1}, {0,1,1}};
+    uint8_t *at = mem + range[0][0];
+    memcpy(at, p, sizeof p);
+    s_gpu.idx = ix; s_gpu.idx_count = 3;
+    s_gpu.attr[0].offset = range[0][0];
+    assert(sands_track_init(&g_sands_track, mem, NULL, 0));
+    assert(sands_cull_backs(&r, &d) && !d.back.front);  /* open */
+    assert(sands_track_arm(&g_sands_track, range, 1));
+    assert(sands_cull_backs(&r, &d) && sands_cull_backs(&r, &d));
+    assert(walks == (on ? 2u : 3u));
+    sands_track_open(&g_sands_track, 2, 1);          /* unrelated page */
+    assert(sands_cull_backs(&r, &d) && walks == (on ? 2u : 4u));
+    s_hw.front_face = 0x900;
+    assert(!sands_cull_backs(&r, &d));
+    s_hw.front_face = 0x901;
+    r.w[3] = -2;
+    assert(!sands_cull_backs(&r, &d));
+    r.w[3] = 0;
+    s_gpu.attr[0].offset += 12;
+    assert(!sands_cull_backs(&r, &d));
+    s_gpu.attr[0].offset -= 12;
+    /* A write on the second page followed by another owner's re-arm. */
+    sands_track_io_begin(&g_sands_track, at + 12, 12);
+    p[1][0] = -1;
+    memcpy(at + 12, p[1], 12);
+    sands_track_io_end(&g_sands_track);
+    assert(sands_track_arm(&g_sands_track, range, 1));
+    assert(!sands_cull_backs(&r, &d));
+    sands_track_open(&g_sands_track, 0, 2);
+}
+int main(void)
+{
+    indices(atoi(getenv("SANDS_INDEX_HASH")));
+    backs(atoi(getenv("SANDS_CULL_BACKS")));
+}
+'''
+with tempfile.TemporaryDirectory() as work:
+    exe = Path(work) / 'test'
+    subprocess.run(['clang-21', '-std=gnu11', '-O2', '-Wall', '-Wextra', '-Werror',
+                    '-I' + str(kernel), '-x', 'c', '-', '-pthread', '-lm', '-o', exe],
+                   input=source, text=True, check=True)
+    for index in ('0', '1'):
+        for backs in ('0', '1'):
+            subprocess.run([exe], check=True, timeout=10,
+                           env=dict(os.environ, SANDS_INDEX_HASH=index, SANDS_CULL_BACKS=backs))
+print('Staged direct index hashes and back-face results passed')

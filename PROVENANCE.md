@@ -2,7 +2,7 @@
 
 ## Not here
 
-- **Nothing of the game.** No executable, no picture, sound, film, text or
+- **Nothing of the game or its engine.** No executable, no picture, sound, film, text or
   font, no saved game, no key, and no word on where to find a copy.
 - **Not its code in another form.** The translation of the game to C is made on
   your computer from your disc and stays in `local/`. So does the finished
@@ -94,8 +94,9 @@ the archive.
 
 ## Names
 
-*Prince of Persia* and *The Sands of Time* are trademarks of Ubisoft
-Entertainment. They are used here to say which game the port is for. This project
-has no connection with Ubisoft or with Microsoft.
+*Prince of Persia*, *The Sands of Time* and *Beyond Good & Evil* are trademarks of
+Ubisoft Entertainment, and Jade is the name of its engine. They are used here to say
+which games the ports are for; nothing of the engine is in the repository. This
+project has no connection with Ubisoft or with Microsoft.
 
 If something here is yours and should not be, say so in an issue: it will go.

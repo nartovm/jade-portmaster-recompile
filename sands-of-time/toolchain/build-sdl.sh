@@ -15,8 +15,9 @@ upload_patch=$root/toolchain/sdl-upload.patch
 border_patch=$root/toolchain/sdl-border.patch
 ahead_patch=$root/toolchain/sdl-vertex-ahead.patch
 map_patch=$root/toolchain/sdl-map-buffer.patch
+defrag_patch=$root/toolchain/sdl-defrag.patch
 cache=$root/toolchain/sdl-pipeline-cache
-stamp=$(sha256sum "$present_patch" "$trim_patch" "$lifetime_patch" "$pool_patch" "$upload_patch" "$border_patch" "$ahead_patch" "$map_patch" "$cache."{patch,inc} "$root/toolchain/gpu-trace."{py,inc} | sha256sum)
+stamp=$(sha256sum "$present_patch" "$trim_patch" "$lifetime_patch" "$pool_patch" "$upload_patch" "$border_patch" "$ahead_patch" "$map_patch" "$defrag_patch" "$cache."{patch,inc} "$root/toolchain/gpu-trace."{py,inc} | sha256sum)
 if [[ ! -f SDL3-3.4.18/.patched || $(cat SDL3-3.4.18/.patched) != "$stamp" ]]; then
     unzip -qo SDL3-3.4.18.zip
     python3 -I upstream/tools/patch-sdl-gpu-query.py SDL3-3.4.18
@@ -28,6 +29,7 @@ if [[ ! -f SDL3-3.4.18/.patched || $(cat SDL3-3.4.18/.patched) != "$stamp" ]]; t
     patch --batch --fuzz=0 "$vk" < "$border_patch"
     patch --batch --fuzz=0 "$vk" < "$ahead_patch"
     patch --batch --fuzz=0 "$vk" < "$map_patch"
+    patch --batch --fuzz=0 "$vk" < "$defrag_patch"
     patch --batch --fuzz=0 "$vk" < "$cache.patch"
     grep -q '^#include ".*resot_pipeline_cache_vulkan.inc"' "$vk"
     sed -i '/^#include ".*resot_pipeline_cache_vulkan.inc"/c\#include "sdl-pipeline-cache.inc"' "$vk"

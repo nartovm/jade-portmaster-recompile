@@ -19,6 +19,14 @@
 
 typedef struct { float x[4], y[4], w[4]; } SandsCullRows;     /* pixels times w, and w, from (x y z 1) */
 
+/* The direct record fixes the primitive and indices. Only an all-back
+ * result costs a complete walk. A visible mesh already remembers a front. */
+typedef struct {
+    uint32_t offset, stride, stamp;
+    int front;                          /* zero until all triangles showed their backs */
+    SandsCullRows rows;
+} SandsCullBack;
+
 /* The rows of a program: the first of four constants, and what the assembler
  * ends each program with, oPos.xyz = r12 * c[scale] and r12 / w + c[offset].
  * 0 when it is not made like that. The words are the chip's, the last

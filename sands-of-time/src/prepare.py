@@ -559,7 +559,7 @@ def add_granular_gfx_native(text):
          '        while ((extent >>= 1) != 0) levels++;\n'
          '    }\n'
          '    if (reuse_image && (c->up_w != w || c->up_h != h || c->up_levels != levels)) reuse_image = 0;\n'
-         '    if (c->image && !reuse_image) {\n'
+         '    if (sands_room_release_now(c, reuse_image)) {\n'
          '        ng_join(); sands_uploads_now();\n'
          '        SDL_ReleaseGPUTexture(s_ng.device, c->image);\n'
          '    }\n')
@@ -2195,8 +2195,10 @@ def add_async_encode(text):
     # can go on decoding (encoder.h, encoder.inc): ng_flush_draws becomes
     # ng_encode_batch over a handed-over NgBatch.
     kernel = Path('port/third_party/xboxrecomp/src/kernel')
-    for name in ('encoder.h', 'encoder.inc'):
+    for name in ('encoder.h', 'roomtex.h', 'roomtex.inc', 'roompack.h', 'roompack.inc'):
         emit(kernel / name, Path(__file__).with_name(name).read_bytes())
+    encoder = hotpaths.room_uploads(Path(__file__).with_name('encoder.inc').read_text())
+    emit(kernel / 'encoder.inc', encoder.encode())
     def change(old, new, count=1):
         nonlocal text
         if text.count(old) != count:
@@ -2204,7 +2206,10 @@ def add_async_encode(text):
         text = text.replace(old, new)
     change('typedef struct { uint32_t staged,vertex_offset,vertex_bytes,index_offset,index_bytes; } NgResidentUpload;\n',
            'typedef struct { uint32_t staged,vertex_offset,vertex_bytes,index_offset,index_bytes; } NgResidentUpload;\n'
-           '#include "encoder.h"\n')
+           '#include "encoder.h"\n'
+           'static int sands_room_release_now(const NgTexture *c, int reuse_image);\n'
+           'static void sands_room_retire(SDL_GPUTexture *image, uint32_t charge);\n'
+           'static void sands_room_apply(int k);\n')
     head = 'static void ng_flush_draws(void)\n{'
     if text.count(head) != 1:
         raise ValueError('Unexpected flush definition')
@@ -2244,6 +2249,7 @@ def add_async_encode(text):
            '                            uint32_t w, uint32_t h, uint32_t layers, int mips, int cycle)\n{\n',
            'static void ng_upload_now(SDL_GPUTexture *image, const uint32_t *pixels,\n'
            '                          uint32_t w, uint32_t h, uint32_t layers, int mips, int cycle, uint32_t bpp)\n{\n'
+           '    if (!pixels) { sands_room_retire(image, w); return; }\n'
            '    uint64_t upload_start = sands_mono_ns();\n')
     change('    s_hw.tex_uploads++;',
            '    sands_spike_add_ns(&s_spike.tex_upload_ns, sands_mono_ns() - upload_start);\n'
@@ -2970,6 +2976,37 @@ void xbox_Nv2aKickPut(uint32_t dev, uint32_t dma_va, uint32_t put)
         InterlockedIncrement(&s_kick_issued);
     if (g_nv2a_kick_ev)
         SetEvent(g_nv2a_kick_ev);
+}
+
+/* The event thread cannot wait for the executor or the title here.
+ * Compare what the title wrote, what it kicked and what was scanned. */
+extern uint32_t sands_freeze_word(const volatile void *);
+static uint32_t sands_freeze_guest(uint32_t va)
+{
+    return fence_readable(va, 4) ? sands_freeze_word((void *)(g_memory_offset + va)) : UINT32_MAX;
+}
+
+void sands_freeze_fences(void)
+{
+    const char *regs = g_nv2a_memory;
+    if (!regs) return;
+    fprintf(stderr, "[FREEZE] kick issued=%u done=%u DMA PUT=%08x GET=%08x PFIFO PUT=%08x GET=%08x"
+            " ring done=%08x waiting=%u published=%08x writer=%08x bytes=%u\\n",
+            sands_freeze_word(&s_kick_issued), sands_freeze_word(&s_kick_done),
+            sands_freeze_word(regs + NV2A_USER_DMA_PUT), sands_freeze_word(regs + NV2A_USER_DMA_GET),
+            sands_freeze_word(regs + NV2A_PFIFO_DMA_PUT), sands_freeze_word(regs + NV2A_PFIFO_DMA_GET),
+            sands_freeze_word(&s_pb_done), sands_freeze_word(&s_pb_want.on), sands_freeze_word(&s_pb_want.published),
+            sands_freeze_word(&s_pb_want.writer), sands_freeze_word(&s_pb_want.bytes));
+    for (int i = 0; i < g_fence_mirror_count; i++) {
+        uint32_t dev = sands_freeze_guest(g_fence_mirrors[i].device_ptr_va);
+        uint32_t get = sands_freeze_guest(dev + g_fence_mirrors[i].get_ptr_off);
+        fprintf(stderr, "[FREEZE] fence PUT=%08x GET=%08x kicked=%08x scanned=%08x waiters=%u"
+                " ring base=%08x end=%08x write=%08x\\n",
+                sands_freeze_guest(dev + g_fence_mirrors[i].put_off), sands_freeze_guest(get),
+                sands_freeze_word(&s_kick_pair_fence[i]), sands_freeze_word(&s_scanned_fence[i]),
+                sands_freeze_word(&sands_fence_waiters), sands_freeze_guest(dev + 0x24),
+                sands_freeze_guest(dev + 0x28), sands_freeze_guest(dev));
+    }
 }
 
 /* Sands: true GPU idle wait for D3DDevice_BlockUntilIdle (sub_00370010). */
@@ -3945,7 +3982,7 @@ void sub_003CDD97(void)
             text = replace(text, '    uint32_t capacity;', '} ResotGeometryEntry;')
             text = replace(text, 'static inline int resot_geometry_match(', '#endif',
                            Path(__file__).with_name('geometry_digest.inc').read_text())
-            data = text.replace('compares every byte', 'digests every byte').encode()
+            data = hotpaths.geometry(text.replace('compares every byte', 'digests every byte')).encode()
         if src.name == 'resot_native_translate.h':
             emit(src.parent.relative_to(up) / 'uniforms.h', Path(__file__).with_name('uniforms.h').read_bytes())
             data = hotpaths.translator(data.decode()).encode()
@@ -3972,10 +4009,15 @@ void sub_003CDD97(void)
             for name in ('texture16.h', 'texture_formats.inc', 'pso_policy.h', 'nowait.h', 'nowait.inc'):
                 emit(src.parent.relative_to(up) / name, Path(__file__).with_name(name).read_bytes())
             text = psflags.native(textrack.native(faint.native(uitext.native(hidden.native(level.native(fastps.native(followup.native(text))))))))
-            for name in ('discard.h', 'followup.inc', 'late_pass.inc', 'fast_ps.h', 'fast_ps.inc', 'border.h', 'border.inc', 'composite.inc', 'screen_copy.h', 'screen_copy.inc', 'level.h', 'level.inc', 'hidden.h', 'hidden.inc', 'ui_sheet.h', 'ui_sheet.inc', 'faint.h', 'faint.inc', 'cull.h', 'cull.inc', 'elems.h', 'textrack.inc', 'ps_flags.h'):
+            late = hotpaths.edit(Path(__file__).with_name('late_pass.inc').read_bytes(),
+                                 b'sands_late_apply(&s_late.pass[k]);', b'sands_room_apply(k);')
+            emit(src.parent.relative_to(up) / 'late_pass.inc', late)
+            for name in ('discard.h', 'followup.inc', 'fast_ps.h', 'fast_ps.inc', 'border.h', 'border.inc', 'composite.inc', 'screen_copy.h', 'screen_copy.inc', 'level.h', 'level.inc', 'hidden.h', 'hidden.inc', 'ui_sheet.h', 'ui_sheet.inc', 'faint.h', 'faint.inc', 'cull.h', 'cull.inc', 'elems.h', 'textrack.inc', 'ps_flags.h'):
                 emit(src.parent.relative_to(up) / name, Path(__file__).with_name(name).read_bytes())
-            emit(src.parent.relative_to(up) / 'compact.h', Path(__file__).with_name('compact.h').read_bytes())
-            data = depth_offset.native(compact.native(hotpaths.small_programs(hotpaths.textures(hotpaths.uniforms(text))))).encode()
+            for name in ('compact.h', 'ring_tags.h'):
+                emit(src.parent.relative_to(up) / name, Path(__file__).with_name(name).read_bytes())
+            text = compact.native(hotpaths.small_programs(hotpaths.textures(hotpaths.uniforms(text))))
+            data = depth_offset.native(hotpaths.ring(text)).encode()
         if src.name == 'target.h' and sub == target:
             data = re.sub(rb'(#define RESOT_XBE_SHA256\s+")[0-9A-F]{64}',rb'\g<1>'+digest.encode(),data)
         if src.name == 'input_android.c':
@@ -4035,6 +4077,7 @@ void sub_003CDD97(void)
         if src.name == 'fb_present.c':
             data = add_limit_due(add_overlay_pick(data.decode())).encode()
         if src.name == 'nv2a_direct.h':
+            data = hotpaths.edit(data, b'} NvDirectDraw;', b'    SandsIndexHash ring;       /* executor only, for the immutable indices */\n} NvDirectDraw;')
             if use_recipe() and not (local / 'pgo/vertex-programs.bin').exists():
                 data += b'\n#define NV097_RESOT_DIRECT_RECIPE 0x1F78\n'
             old = b'    uint32_t generation;      /* resident store generation, 0 = never stored */\n'

@@ -630,7 +630,7 @@ struct FastEntries : PassInfoMixin<FastEntries> {
 extern "C" LLVM_ATTRIBUTE_WEAK PassPluginLibraryInfo llvmGetPassPluginInfo() {
     return {LLVM_PLUGIN_API_VERSION, "sands-guest-addr", LLVM_VERSION_STRING, [](PassBuilder &pb) {
         pb.registerPipelineStartEPCallback([](ModulePassManager &m, OptimizationLevel level) {
-            if (level != OptimizationLevel::O0 && !getenv("SANDS_NO_VECTORS")) m.addPass(GuestVectors());
+            if (level != OptimizationLevel::O0 && getenv("SANDS_VECTORS")) m.addPass(GuestVectors());
         });
         // For test_guest_addr.py: what the other passes do to code that has had this one.
         if (getenv("SANDS_ONLY_VECTORS")) return;
