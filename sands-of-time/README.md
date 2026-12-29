@@ -131,7 +131,7 @@ byte, on Windows and in the container on Linux. The build prints the SHA-256 sum
 of the two files in `dist/ports/sandsoftime`. For version 0.8 they are:
 
 ```
-sands.aarch64   d6c238e1eb1675e270019efbb8e72a92192e8430ca5013f36c4fceaaa12d360f
+sands.aarch64   d7df86e7d7352041e2b124a1e1baaa09aa9df8fce7b97bcf6f475029b478c3d0
 libSDL3.so.0    26ffa3c2c2db2166c6d1dd67416870f4eb2efba863ee8be5756b0e4c265431a0
 ```
 
@@ -175,18 +175,17 @@ and settings are in `sandsoftime/conf`, and an update leaves them alone.
 | Button | |
 |---|---|
 | Sticks | move; camera, pressed: back behind the Prince |
-| B, the lower button | jump, confirm |
-| Y, X, left and top | sword, dagger |
-| A, on the right | cancel, let go |
+| A | jump, confirm |
+| X, Y | sword, dagger |
+| B | cancel, let go |
 | R2 | run along a wall, block |
 | L2 | turn time back |
 | L1, R1 | the wide view, the Prince's own view |
 | L3 + R3 | show or hide the frame counter |
-| B + Y | leave a film or a scene, also one you have not seen yet |
+| A + X | leave a film or a scene, also one you have not seen yet |
 | Select + Start for a second | leave the game |
 
-- The four buttons have their places on the Xbox pad, whatever letters the
-  console prints on them. *Port Settings → Controls* in the main
+- The buttons do what their labels say. *Port Settings → Controls* in the main
   menu assigns every action anew.
 - *Port Settings → Graphics* has the frame limit, resolution, glow, shadows,
   texture size and filter, and the size of the text, 100 to 140 %. Left and

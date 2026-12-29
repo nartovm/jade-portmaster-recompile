@@ -45,10 +45,14 @@ for lib in /usr/lib /usr/lib64 /usr/lib/aarch64-linux-gnu /usr/local/lib; do [ -
 
 # The system's own libraries: PortMaster also brings older ones for older ports.
 export LD_LIBRARY_PATH="$GAMEDIR/libs.${DEVICE_ARCH}:/usr/lib"
-# The game was made for the Xbox pad, where A is the lower button: jump. By the
-# letters, as PortMaster has them, all four would sit in the wrong places.
+# PortMaster names the buttons by their letters. When it says nothing (on ROCKNIX
+# until PortMaster has been opened once), the system's own list of pads does;
+# without either SDL goes by places, and A and B change over.
 case "$sdl_controllerconfig" in
-  *"# nintendo layout"*) sdl_controllerconfig=$(sed 's/,a:/,1:/; s/,b:/,a:/; s/,1:/,b:/; s/,x:/,1:/; s/,y:/,x:/; s/,1:/,y:/' <<<"$sdl_controllerconfig") ;;
+  *,a:*) ;;
+  *) for list in /storage/.config/SDL-GameControllerDB /usr/config/SDL-GameControllerDB "$controlfolder"; do
+       [ -s "$list/gamecontrollerdb.txt" ] && export SDL_GAMECONTROLLERCONFIG_FILE="$list/gamecontrollerdb.txt" && break
+     done ;;
 esac
 export SDL_GAMECONTROLLERCONFIG="$sdl_controllerconfig"
 export SDL_VIDEO_DRIVER=wayland SDL_AUDIO_DRIVER=pulseaudio,dummy

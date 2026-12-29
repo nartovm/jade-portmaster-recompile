@@ -1576,6 +1576,14 @@ def add_stutter_opts(text):
            '        Uint64 rest = 0, began = 0;\n'
            '        NgPipeline *map_job = NULL;\n'
            '        for (;;) {\n'
+           '#ifdef SANDS_NOWAIT_H\n'
+           '            if (sands_warm.waiting && !s_ngc.quit) {\n'
+           '                /* Even the reserved worker can take the blocking job. */\n'
+           '                if (s_ngc.head == sands_warm.waiting) { job_ok = 1; break; }\n'
+           '                SDL_WaitCondition(s_ngc.cond, s_ngc.lock);\n'
+           '                continue;\n'
+           '            }\n'
+           '#endif\n'
            '            int head_is_ref = s_ngc.head && !s_ngc.head->key.translated_vs && !s_ngc.head->key.specialized_ps;\n'
            '            int backlog = s_ngc.head && s_ngc.head->job_next && s_ngc.head->job_next->job_next;\n'
            '            int slow_worker = sands_live_worker(worker_id, reserve, live_cap, sands_adaptive_pso, backlog);\n'
@@ -1640,7 +1648,13 @@ def add_stutter_opts(text):
            '            p->enqueued_ns = sands_mono_ns();\n'
            '            SDL_SetAtomicInt(&p->state, NG_PSO_PENDING);')
     change('            p->gpu = ng_pipeline_build(key, 0);',
-           '            p->gpu = ng_pipeline_build(key, 0, 0);')
+           '#ifdef SANDS_NOWAIT_H\n'
+           '            sands_blocking_job(p);\n'
+           '#endif\n'
+           '            p->gpu = ng_pipeline_build(key, 0, 0);\n'
+           '#ifdef SANDS_NOWAIT_H\n'
+           '            sands_blocking_job(NULL);\n'
+           '#endif')
 
     change('        p = (NgPipeline *)calloc(1, sizeof *p);',
            '        if (may_defer == SANDS_PSO_LOOKUP_ONLY) return NULL;\n'
@@ -1654,7 +1668,12 @@ def add_stutter_opts(text):
            '        }',
            '        if (!ready[i] && sands_ps_reference(sands_compact_wait_mode(), key)) {\n'
            '            NgPipelineKey reference = sands_reference_key(key);\n'
-           '            ready[i] = ng_pipeline(&reference,SANDS_PSO_LOOKUP_ONLY);\n'
+           '#ifdef SANDS_NOWAIT_H\n'
+           '            NgPipelineKey interpreter;\n'
+           '            if (sands_warm.nowait && sands_vs_reference(key, &interpreter))\n'
+           '                ready[i] = ng_pipeline(&interpreter,SANDS_PSO_LOOKUP_ONLY);\n'
+           '#endif\n'
+           '            if (!ready[i]) ready[i] = ng_pipeline(&reference,SANDS_PSO_LOOKUP_ONLY);\n'
            '            reference_draw[i] = ready[i] != NULL;\n'
            '        } else if (!ready[i] && sands_fallback_allowed(key)) {\n'
            '            NgPipelineKey reference = *key;\n'
@@ -1739,6 +1758,16 @@ def add_stutter_opts(text):
            '    QueryPerformanceCounter(&after);\n'
            '    s_hw.present_ticks += (uint64_t)(after.QuadPart-before.QuadPart);\n'
            '    s_hw.pending_present = 0; s_hw.last_flip_ms = GetTickCount();')
+    # Share the flip timestamp with the event loop. Finish a sample before
+    # printing anything: the title can already be working on the next frame.
+    change('    Uint64 last_flip_counter; /* RE-SoT: frame spikes, which a 5 s average hides. */\n', '')
+    change('        if (s_ng.last_flip_counter) {\n',
+           '        extern _Atomic uint64_t sands_flip_counter;\n'
+           '        extern void sands_stall_end(uint64_t, uint32_t, double, int);\n'
+           '        uint64_t start = atomic_load_explicit(&sands_flip_counter, memory_order_relaxed);\n'
+           '        if (start) {\n')
+    change('counter-s_ng.last_flip_counter', 'counter-start')
+    change('        s_ng.last_flip_counter=counter;', '        else atomic_store(&sands_flip_counter, counter);')
     change('            if (ms>s_ng.worst_frame_ms) s_ng.worst_frame_ms=ms;\n'
            '            s_ng.frames_over_33ms+=ms>33.0; s_ng.frames_over_100ms+=ms>100.0;',
            '            {\n'
@@ -1748,6 +1777,8 @@ def add_stutter_opts(text):
            '                uint64_t _d = s_hw.draws - sp_drw, _p = s_ng.stat_passes - sp_pas;\n'
            '                uint32_t _r = (uint32_t)(s_ng.reference_draws - sp_ref);\n'
            '                int _vid = sands_hwvideo_is_active() || sands_hwvideo_take_ran();\n'
+           '                if (ms > 100.0) sands_stall_end(start, s_hw.frame, ms, _vid);\n'
+           '                atomic_store_explicit(&sands_flip_counter, counter, memory_order_release);\n'
            '                sp_drw = s_hw.draws; sp_pas = s_ng.stat_passes; sp_ref = s_ng.reference_draws;\n'
            '                if (_vid) {\n'
            '                    SandsSpikeSnap _drop;\n'
@@ -2599,6 +2630,7 @@ def add_overlay_pick(text):
            '#include "loadhold.h"\n'
            'static SandsHold s_ovl_hold;\n')
     change('static void overlay_tick(void)\n{\n',
+           'int sands_stall_overlay(void) { return __atomic_load_n(&s_ovl_ext, __ATOMIC_ACQUIRE); }\n'
            'void xbox_FramebufferOverlayExternal(const uint32_t *rgb, uint32_t w, uint32_t h, const uint32_t rect[4])\n'
            '{\n'
            '    if (!rgb || !w || !h || (uint64_t)w * h > 640u * 480u) return;\n'
@@ -3304,9 +3336,11 @@ for sub in ['port/game', 'port/android', 'port/windows/src', 'port/third_party/x
                 b'static uint64_t s_hwvideo_opened;\n'
                 b'\n'
                 b'static void sands_movie_black(void);\n'
+                b'extern void sands_stall_movie(int);\n'
                 b'\n'
                 b'void sub_0001E5F0(void)\n'
                 b'{\n'
+                b'    sands_stall_movie(1);\n'
                 b'    if (s_hwvideo_owned || sands_hwvideo_is_active()) {\n'
                 b'        sands_hwvideo_close();\n'
                 b'        xbox_FramebufferOverlayExternalStop();\n'
@@ -3343,6 +3377,7 @@ for sub in ['port/game', 'port/android', 'port/windows/src', 'port/third_party/x
                 b'        }\n'
                 b'    }\n'
                 b'    sub_0001E5F0_gen();\n'
+                b'    if (!GMEM32(0x0044AA1Cu)) sands_stall_movie(0);\n'
                 b'}\n'
                 b'\n'
                 b'void sub_0001E970(void)\n'
@@ -3414,10 +3449,12 @@ for sub in ['port/game', 'port/android', 'port/windows/src', 'port/third_party/x
                 b'        }\n'
                 b'        s_hwvideo_owned = 0;\n'
                 b'        resot_menu_movie(0);\n'
+                b'        sands_stall_movie(0);\n'
                 b'        g_esp += 4;\n'
                 b'        return;\n'
                 b'    }\n'
                 b'    sub_0001ED10_gen();\n'
+                b'    sands_stall_movie(0);\n'
                 b'}'
             )
             data = data.replace(hwv_old, hwv_new, 1)
@@ -3932,7 +3969,7 @@ void sub_003CDD97(void)
             text = add_composite(text)
             text = add_counter(add_queued_clears(add_async_encode(add_pass_order(add_write_tracking(add_resident_digest(text))))))
             text = add_cpu_fast_paths(add_granular_gfx_native(add_transfer_size_classes(add_stutter_opts(add_half_bloom(add_prewarm(add_texture_memo(add_surface_hash(add_frame_log(text)))))))))
-            for name in ('texture16.h', 'texture_formats.inc', 'pso_policy.h'):
+            for name in ('texture16.h', 'texture_formats.inc', 'pso_policy.h', 'nowait.h', 'nowait.inc'):
                 emit(src.parent.relative_to(up) / name, Path(__file__).with_name(name).read_bytes())
             text = psflags.native(textrack.native(faint.native(uitext.native(hidden.native(level.native(fastps.native(followup.native(text))))))))
             for name in ('discard.h', 'followup.inc', 'late_pass.inc', 'fast_ps.h', 'fast_ps.inc', 'border.h', 'border.inc', 'composite.inc', 'screen_copy.h', 'screen_copy.inc', 'level.h', 'level.inc', 'hidden.h', 'hidden.inc', 'ui_sheet.h', 'ui_sheet.inc', 'faint.h', 'faint.inc', 'cull.h', 'cull.inc', 'elems.h', 'textrack.inc', 'ps_flags.h'):
@@ -4120,6 +4157,9 @@ void sub_003CDD97(void)
             text = text.replace('int SDL_main(', 'int main(').replace('static recompilation (Android)', 'static recompilation (Linux AArch64)')
             if text.count('int main(') != 1:
                 raise ValueError('Unexpected Android main layout')
+            text = quiet.change(text, '    s_profile_role = 1;\n',
+                                '    s_profile_role = 1;\n'
+                                '    { extern void sands_stall_init(void); sands_stall_init(); }\n')
             text = text.replace('static struct sigaction s_old_segv',
                                 '#include "../../third_party/xboxrecomp/src/kernel/writetrack.h"\nstatic struct sigaction s_old_segv', 1)
             old = '    ucontext_t *uc = (ucontext_t *)uctx;\n\n'

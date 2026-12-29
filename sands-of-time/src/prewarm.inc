@@ -5,6 +5,9 @@
 #include "shaders_bin.h"
 #include "pso_policy.h"
 #include "prepare.h"
+#ifndef SANDS_STAND_IN
+#include "nowait.h"
+#endif
 
 static SDL_GPUGraphicsPipeline *ng_pipeline(const NgPipelineKey *, int);
 static SDL_GPUGraphicsPipeline *ng_pipeline_build(const NgPipelineKey *, int, uint64_t);
@@ -17,6 +20,10 @@ static struct {
     SandsReferenceKeys refs;
 #ifdef SANDS_STAND_IN
     NgPipelineKey bones[6]; unsigned bone_count;
+#else
+    int nowait;
+    unsigned vs_refs_left;
+    NgPipeline *waiting;     /* the encoder's one blocking request, under s_ngc.lock */
 #endif
     NgPipeline *head, *tail; /* low priority jobs, under s_ngc.lock */
     NgPipeline *map_head, *map_tail; /* the built-in list, behind everything */
@@ -30,6 +37,32 @@ static struct {
     SandsWarmLog log;
     int failed;
 } sands_warm;
+
+#ifndef SANDS_STAND_IN
+#include "nowait.inc"
+
+/* The encoder can take the job itself, or a worker may already have it.
+ * Either way no other compiler should pick up work until it finishes. */
+static void sands_blocking_job(NgPipeline *p)
+{
+    if (!sands_warm.nowait) return;
+    SDL_LockMutex(s_ngc.lock);
+    sands_warm.waiting = p;
+    SDL_BroadcastCondition(s_ngc.cond);
+    SDL_UnlockMutex(s_ngc.lock);
+    if (p) {
+        const NgPipelineKey *k = &p->key;
+        const char *why = k->shader && k->shader < 4 ? "host pass" : k->composite ? "composite pass" :
+            k->write ? "depth writer" : k->mask == 8 ? "alpha mask" : !k->blend ? "opaque draw" : "required blend";
+        fprintf(stderr, "[SANDS] waiting for pipeline: no ready match for %s, shader=%u vs=%08x ps=%08x fast=%x layout=%x format=%u "
+                "mask=%x blend=%u:%x/%x/%x depth=%x/%u/%x cull=%u/%u composite=%u small=%u stencil=%u\n",
+                why, k->shader, k->translated_vs ? sands_warm_hash(k->translated_vs->words, k->translated_vs->count * 16) : 0,
+                k->specialized_ps ? sands_warm_hash(k->specialized_ps->key, sizeof k->specialized_ps->key) : 0,
+                k->sands_fast, k->vertex_stride, (unsigned)k->format, k->mask, k->blend, k->src, k->dst, k->op,
+                k->depth, k->write, k->cmp, k->cull, k->ccw, k->composite, k->small_vsh, k->clear_stencil);
+    }
+}
+#endif
 
 /* Called under s_ngc.lock. Keep replay FIFO (newest first) even for
  * reference shaders, which normally go to the front of the live queue. */
@@ -128,7 +161,11 @@ static void sands_warm_promote(NgPipeline *p)
     if (p == s_ngc.head) return;
     if (!sands_job_remove(&s_ngc.head, &s_ngc.tail, p) && !sands_warm_remove(p)) return;
     NgPipeline **next = &s_ngc.head;
-    if (p->key.translated_vs || p->key.specialized_ps) {
+    int keep_refs = p->key.translated_vs || p->key.specialized_ps;
+#ifdef SANDS_NOWAIT_H
+    if (sands_warm.waiting == p) keep_refs = 0; /* The reserved worker can take this job too. */
+#endif
+    if (keep_refs) {
         /* Keep the reserved reference worker able to take the head. */
         while (*next && (
 #ifdef SANDS_STAND_IN
@@ -188,6 +225,15 @@ static void sands_warm_restore(const SandsWarmKey *saved)
     sands_collect_reference(&sands_warm.refs, &key);
 #ifdef SANDS_STAND_IN
     sands_collect_bones(&key);
+#else
+    /* One interpreter per state and combiner, however many vertex programs
+     * use it. Count only new jobs. Replay keeps them out of the journal. */
+    NgPipelineKey ref;
+    if (sands_warm.vs_refs_left && (key.depth & 1) && sands_vs_reference(&key, &ref)) {
+        unsigned before = sands_warm.queued;
+        ng_pipeline(&ref, 1);
+        if (sands_warm.queued != before) sands_warm.vs_refs_left--;
+    }
 #endif
 }
 
@@ -511,6 +557,13 @@ void sands_save_pipelines(void)
 static void sands_warm_start(void)
 {
     const char *enabled = getenv("SANDS_PIPELINE_PREWARM");
+#ifndef SANDS_STAND_IN
+    sands_warm.nowait = s_ngc.async && s_ng.active == 100 && sands_env_on("SANDS_NO_PSO_WAIT");
+    /* The list has eight depth-tested shader 4 states. Bound the extra work
+     * even if a player's journal has many more. */
+    if (sands_warm.nowait && sands_compact_wait_mode() == 2 && sands_env_on("SANDS_PS_PREWARM"))
+        sands_warm.vs_refs_left = 8;
+#endif
     if (s_ng.active != 100 || !s_ng_cache_save) return;
     sands_pretranslate_shaders();
     if (enabled && *enabled == '0') return;

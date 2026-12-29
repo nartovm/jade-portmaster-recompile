@@ -106,6 +106,9 @@ def native(text):
     text = edit(text,
                 '        SDL_LockMutex(s_ngc.lock);\n'
                 '        sands_warm_promote(p);\n',
+                '#ifdef SANDS_NOWAIT_H\n'
+                '        sands_blocking_job(p);\n'
+                '#endif\n'
                 '        SDL_LockMutex(s_ngc.lock);\n'
                 '        sands_warm_promote(p);\n'
                 '        if (sands_pso_steal_enabled() && sands_job_remove(&s_ngc.head, &s_ngc.tail, p)) {\n'
@@ -120,6 +123,12 @@ def native(text):
                 '            SDL_LockMutex(s_ngc.lock);\n'
                 '            SDL_BroadcastCondition(s_ngc.cond);\n'
                 '        }\n')
+    text = edit(text, '        SDL_UnlockMutex(s_ngc.lock);\n        state = SDL_GetAtomicInt(&p->state);\n',
+                '        SDL_UnlockMutex(s_ngc.lock);\n'
+                '#ifdef SANDS_NOWAIT_H\n'
+                '        sands_blocking_job(NULL);\n'
+                '#endif\n'
+                '        state = SDL_GetAtomicInt(&p->state);\n')
     text = edit(text, 'static SDL_GPUGraphicsPipeline *ng_pipeline(const NgPipelineKey *key, int may_defer)\n{\n',
                 'static uint64_t sands_pso_steals, sands_pso_steal_ns;\n'
                 'static int sands_pso_steal_enabled(void)\n'
@@ -149,7 +158,11 @@ def late(text):
                 '#include "late_pass.inc"\nstatic void ng_encode_batch(NgBatch *B)\n{\n')
     text = edit(text, '    for (i = 0; i < B->queued_count; i++) {\n        if (!ready[i]) {\n            NgPipelineKey reference = B->queued[i].key;\n',
                 '    sands_late_queue(B, brief);\n'
-                '    for (i = 0; i < B->queued_count; i++) {\n        if (!ready[i]) {\n            NgPipelineKey reference = B->queued[i].key;\n')
+                '    for (i = 0; i < B->queued_count; i++) {\n        if (!ready[i]) {\n'
+                '#ifdef SANDS_NOWAIT_H\n'
+                '            if (sands_try_draw(B, i, &ready[i], &reference_draw[i])) continue;\n'
+                '#endif\n'
+                '            NgPipelineKey reference = B->queued[i].key;\n')
     text = edit(text, '    for (oi = 0; oi < B->queued_count; oi++) {\n        i = order[oi];\n',
                 '    int late_may, late_bloom = 0;\n'
                 '    const uint32_t late_at = sands_late_start(B, brief, order, ready, reference_draw, plan, &late_may);\n'

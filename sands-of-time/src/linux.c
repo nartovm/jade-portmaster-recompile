@@ -278,11 +278,15 @@ int sands_verbose(void)
 static _Atomic int s_dark;
 int sands_dark(void) { return atomic_load_explicit(&s_dark, memory_order_relaxed); }
 
+#include "stall.inc"
+
 int sands_watch_screen(void)            // the main loop, every few ms
 {
     static int fd = -2;
     static Uint64 next;
-    Uint64 now = SDL_GetTicks();
+    // SDL uses nanoseconds on Linux. Share this clock read with ng_flip.
+    Uint64 counter = SDL_GetPerformanceCounter(), now = counter / 1000000;
+    stall_poll(counter);
     char text[8] = {0};
     int dark;
     if (now < next) return sands_dark();
