@@ -22,7 +22,7 @@ executable: four lines in a row that agree stop the commit.
 |---|---|---|
 | The port: runtime, graphics, sound, compiler passes, scripts, tests | written for this project | MIT |
 | Edits that quote [rePOP](https://github.com/FulGerNet/rePOP) or [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) to say where a change goes | reSOT contributors; sp00nz | MIT |
-| Edits of the model of the Xbox's sound chip: `src/apu*`, `src/test_apu.*` | the authors of [xemu](https://github.com/xemu-project/xemu): espes, Jannik Vogel, Matt Borgerson | LGPL 2.1 or later |
+| Edits of the model of the Xbox's sound chip: `src/apu*`, `src/test_apu.*`, two places in `src/quiet.py` | the authors of [xemu](https://github.com/xemu-project/xemu): espes, Jannik Vogel, Matt Borgerson | LGPL 2.1 or later |
 | Changes to [SDL](https://github.com/libsdl-org/SDL) 3.4.18: `toolchain/sdl-*`, `toolchain/gpu-trace.*` | Sam Lantinga and contributors, plus rePOP's additions | zlib and MIT |
 | 27 letters of DejaVu Sans, drawn as small pictures for the "Preparing shaders" screen: `src/prepare_font.h` | Bitstream, Inc.; the DejaVu project | DejaVu |
 

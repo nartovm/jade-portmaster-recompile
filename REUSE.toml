@@ -35,6 +35,13 @@ precedence = "override"
 SPDX-FileCopyrightText = ["2026 Maksim Nartov", "2012 espes", "2018-2019 Jannik Vogel", "2019-2025 Matt Borgerson"]
 SPDX-License-Identifier = "LGPL-2.1-or-later"
 
+# One file edits the runtime and, with two short quotations, the sound chip too.
+[[annotations]]
+path = "sands-of-time/src/quiet.py"
+precedence = "override"
+SPDX-FileCopyrightText = ["2026 Maksim Nartov", "2026 reSOT contributors", "2026 sp00nz", "2012 espes", "2018-2019 Jannik Vogel", "2019-2025 Matt Borgerson"]
+SPDX-License-Identifier = "MIT AND LGPL-2.1-or-later"
+
 # Changes to SDL, and to what rePOP adds to SDL.
 [[annotations]]
 path = ["sands-of-time/toolchain/sdl-*", "sands-of-time/toolchain/gpu-trace.*", "sands-of-time/src/test_pipeline_cache.c"]
