@@ -291,3 +291,63 @@ def small_programs(text):
     if text.count(old) != 1 or text.count('draw->key.small_vsh = !draw->key.translated_vs && s_ng.small_vs && eligible') != 1:
         raise ValueError('unexpected small vertex programs')
     return text.replace(old, old.replace('if (', 'if (!draw->key.translated_vs && '))
+
+
+def pb_losses(text):
+    """Stop a bad CALL at its caller too. The next PUT gives us a fresh boundary."""
+    text = edit(text, 'void nv2a_pb_dump_recent(const char *why)\n{\n'
+                '    static int done;\n    if (done) return;\n    done = 1;\n',
+                '''static int s_lost;
+void nv2a_pb_dump_recent(const char *why)
+{
+    if (s_lost) return;
+    s_lost = 1;
+''')
+    for args in ('jumps, unknown', '&jumps, &unknown'):
+        call = f'words += pb_walk(sub, sub + 0x400000u, 1, {args});'
+        indent = ' ' * (12 if args.startswith('&') else 16)
+        text = edit(text, indent + call, indent + call + '\n' + indent + 'if (s_lost) break;')
+    # The kernel reserves physical page zero. In particular 0x302 (a
+    # blend factor) must not send the walk through it and into the ring.
+    head = '    while (va < end_va && words < 0x100000u) {'
+    text = edit(text, head, '''    if (in_call && va < XBOX_CONTIG_BASE + 4096) {
+        nv2a_pb_dump_recent("CALL into page zero");
+        return 0;
+    }
+''' + head)
+    text = edit(text, '    return words;\n}', '''    if (in_call && words >= 0x100000u) nv2a_pb_dump_recent("CALL budget exhausted");
+    return words;
+}
+
+static void pb_finish(void)
+{
+    if (s_lost) {
+        extern void sands_pb_lost(void);
+        if (s_exec_enabled) sands_pb_lost();
+        s_lost = 0;
+    }
+}''')
+    # In a test, withhold the last N words of one contiguous segment
+    # after startup. GET still advances to the real PUT.
+    start = '    s_recent_segment_word = s_recent_word;\n'
+    text = edit(text, start, start + '''    static uint32_t skip;
+    static int checked;
+    if (!checked) {
+        const char *e = getenv("SANDS_TEST_LOSE");
+        if (e) skip = (uint32_t)strtoul(e, NULL, 0);
+        checked = 1;
+    }
+    const int inject = skip && g_nv2a_scan_serial >= 64 && put_va > va && skip <= (put_va - va) / 4;
+    if (inject) { put_va -= skip * 4; skip = 0; }
+''')
+    text = edit(text, '            continue;\n        }\n        unknown++;\n    }\n    s_tot_words += words;', '''            if (i < count && va == put_va) nv2a_pb_dump_recent("PUT inside packet");
+            continue;
+        }
+        unknown++;
+    }
+    if (inject) nv2a_pb_dump_recent("test skipped words");
+    if (va != put_va) nv2a_pb_dump_recent("walk stopped before PUT");
+    pb_finish();
+    s_tot_words += words;''')
+    tail = '    words = pb_walk(start_va, end_va, 0, &jumps, &unknown);'
+    return edit(text, tail, tail + '\n    pb_finish();')

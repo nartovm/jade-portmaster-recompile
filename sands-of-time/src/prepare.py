@@ -34,6 +34,7 @@ import hidden
 import hookregs
 import level
 import hotpaths
+import scene
 import icalls
 import shared_counts
 import extended
@@ -2778,7 +2779,7 @@ def add_kick_history(text):
          Path(__file__).with_name('writetrack.h').read_bytes())
     emit(Path('port/third_party/xboxrecomp/src/kernel/slots.h'), Path(__file__).with_name('slots.h').read_bytes())
     emit(Path('port/third_party/xboxrecomp/src/kernel/records.h'), Path(__file__).with_name('records.h').read_bytes())
-    for name in ('mesh.h', 'lists.h', 'moving.h', 'queued.h', 'pcpool.inc'):
+    for name in ('mesh.h', 'lists.h', 'moving.h', 'queued.h', 'pcpool.inc', 'pb_lost.h', 'pb_lost.inc'):
         emit(Path('port/third_party/xboxrecomp/src/kernel') / name, Path(__file__).with_name(name).read_bytes())
     for name in ('kept.h', 'vsh_place.inc'):
         emit(Path('port/third_party/xboxrecomp/src/kernel') / name, Path(__file__).with_name(name).read_bytes())
@@ -3846,6 +3847,10 @@ void sub_003CDD97(void)
             text = replace(text, first, last).replace(last, '')
             data = text.replace(match, match + '    return 0; /* Sands: the letters on the disc */\n').encode()
         if src.name == 'nv2a_pb_exec.c':
+            data = hotpaths.edit(data, b'        uint32_t at = dma_resolve(param & 0x00FFFFFFu);',
+                                 b'        extern uint32_t sands_d3d_report(uint32_t);\n'
+                                 b'        uint32_t at = sands_d3d_report(param);\n'
+                                 b'        if (!at) break;')
             # One command after the assembler finishes. No polling in play.
             old = b'    case NV097_RESOT_DIRECT_RUN:'
             if data.count(old) != 1:
@@ -4087,7 +4092,13 @@ void sub_003CDD97(void)
                                 b'    SandsTracked track;       /* Sands: whether its pages are closed (writetrack.h) */\n')
             data = data.replace(b'typedef struct {\n    ResotGeometryKey key;', b'#include "writetrack.h"\ntypedef struct {\n    ResotGeometryKey key;', 1)
         if src.name == 'nv2a_direct.inc':
-            data = depth_offset.direct_inc(direct.state(direct.optimize(add_direct_payload(data.decode())))).encode()
+            text = depth_offset.direct_inc(direct.state(direct.optimize(add_direct_payload(data.decode()))))
+            where = '/* Only while the executor still has submitted work:'
+            text = hotpaths.edit(text, where, '#include "pb_lost.inc"\n' + where)
+            text = hotpaths.edit(text, '    if (!s_records_writer) {\n',
+                                 '    if (__builtin_expect(__atomic_load_n(&s_pb_replay, __ATOMIC_ACQUIRE), 0)) sands_pb_recover();\n'
+                                 '    if (!s_records_writer) {\n')
+            data = text.encode()
         if src.name == 'kernel_file.c':
             # read() cannot store into pages closed by writetrack.h.
             old = b'    ssize_t n = read(fd, Buffer, Length);\n'
@@ -4118,8 +4129,11 @@ void sub_003CDD97(void)
             old = '    while (va != put_va && words < 0x100000u) {\n        uint32_t w;\n'
             if text.count(old) != 1:
                 raise ValueError('Unexpected pb_scan_to')
-            text = text.replace(old, '    extern void sands_pb_progress(uint32_t);\n    uint32_t told = va;\n' + old +
-                                '\n        if (va - told >= SANDS_PB_STEP) sands_pb_progress(told = va);\n')
+            text = text.replace(old, '    extern void sands_pb_progress(uint32_t);\n    uint32_t told = va;\n' + old)
+            # Never publish an out-of-bounds jump as the reader's position.
+            where = '        w = *(const uint32_t *)(mem + va);\n        s_recent_words[s_recent_word].va = va;'
+            text = hotpaths.edit(text, where, '        if (va - told >= SANDS_PB_STEP) sands_pb_progress(told = va);\n' + where)
+            text = hotpaths.pb_losses(text)
             data = direct.scan(text.replace('static void pb_scan_to(', '#include "pb_ring.h"\nstatic void pb_scan_to(', 1)).encode()
         if src.name == 'guest_vmem.c':
             # Wave E: exact generation-tagged span cache in guest_vmem_query()
@@ -4583,6 +4597,8 @@ def stage_lift(changed):
         if LOCALIZE == '1' and rel.suffix == '.c' and name not in (XAPI, D3D):
             text = changed.get(name) or src.read_text()
             result = optimise(text)
+            if name == scene.UNIT and SSE == '0':
+                result = scene.transpose(result)
             if result != text:
                 changed[name] = result
         if NATIVE and rel.suffix == '.c' and name not in (XAPI, D3D):
@@ -4645,6 +4661,10 @@ store = re.compile(r'MEM32\(edi \+ 0x600100\) = (ecx|1);')
 if store.findall(d3d) != ['ecx', '1']:
     raise ValueError('Unexpected D3D vblank register accesses')
 d3d = d3d.replace('"../../recomp_funcs.h"', '"recomp_funcs.h"\n#include "vblank.h"\n#include "wait.h"')
+# The end of a visibility test (0036AF72): keep the address GetVisibilityTestResult
+# reads. The Xbox report type replaces bit 24, which our allocator needs.
+d3d = hotpaths.edit(d3d, '    esi = esi & 0xEFFFFFF;\n', '')
+d3d = hotpaths.edit(d3d, '    esi = esi | 0x1000000;\n', '')
 # sub_003702B0 reserves a complete chunk before issuing KickOff. The recording
 # branch returns before this label. Direct tokens and sub_00370400 both use
 # this slow path when the already reserved room at dev+4 runs out.

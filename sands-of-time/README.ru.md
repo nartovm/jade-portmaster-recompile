@@ -127,7 +127,7 @@ sudo apt-get install clang-21 lld llvm-21-dev pkgconf e2fsprogs curl unzip \
 `dist/ports/sandsoftime`. Для версии 0.8 они такие:
 
 ```
-sands.aarch64   1965ae8145b505bf15dfd5c8b59c56a5473842e66e3f537aaf88ebaf650290b3
+sands.aarch64   3d53afcab1a5f8346a5704782cfa9c00fc7bed051234cb86f29450175c3de7b2
 libSDL3.so.0    d4b8ce9ec2fb7f935445ed0eec8ab301ea2b93b8cd16aeadef6fe3e26f11cc83
 ```
 

@@ -15,7 +15,7 @@ python3 -B src/test_recipe.py
 python3 -B src/test_bindings.py
 python3 -B src/test_vsh_table.py
 for test in test_vblank test_upload test_counter test_resident test_ring_tags test_roomtex test_passes test_pso_policy test_nowait test_overlay test_prewarm \
-            test_pb_ring test_spike_diag test_stall test_freeze test_gfx_settings test_graphicsmenu test_hwvideo test_fence test_uniforms test_shaders_bin \
+            test_pb_ring test_pb_lost test_spike_diag test_stall test_freeze test_gfx_settings test_graphicsmenu test_hwvideo test_fence test_uniforms test_shaders_bin \
             test_discard test_glow_dce test_level_queue test_audio_gain test_vsh_cache test_loadhold test_writetrack test_slots test_records test_border test_compact test_audio_thread test_prepare test_game_step test_panel test_late_pass test_hidden test_jit_zone test_ui_sheet test_menu_text test_screen_copy test_pb_join test_pb_state test_faint test_cull test_elems test_pace test_depth_offset test_timer_wait test_mesh test_lists test_moving test_queued; do
     clang-21 -std=c11 -O2 -Wall -Wextra -Werror "src/$test.c" -pthread -lm -ldl -o "local/$test"
     "local/$test"
@@ -24,7 +24,9 @@ done
 python3 -B src/test_apu.py
 
 # Differential tests also exercise the game-specific hooks when a lift has been staged.
-if [[ -f local/lift/gen/recomp_types.h && -f local/${SANDS_STAGE:-linux-src}/d3d8_0000.c ]]; then
+stage=local/${SANDS_STAGE:-linux-src}
+src=$stage/port/third_party/xboxrecomp/src
+if [[ -f local/lift/gen/recomp_types.h && -f $stage/d3d8_0000.c ]]; then
     python3 -B src/test_geometry.py
     python3 -B src/test_expand.py
     python3 -B src/test_icalls.py
@@ -32,18 +34,23 @@ if [[ -f local/lift/gen/recomp_types.h && -f local/${SANDS_STAGE:-linux-src}/d3d
     python3 -B src/test_sse.py
     python3 -B src/test_code_ahead.py
     python3 -B src/test_pb_staged.py
+    clang-21 -std=gnu11 -O1 -fwrapv -fno-strict-aliasing -ffunction-sections -fdata-sections -Wno-parentheses-equality \
+        -DSANDS_STAGED -DRESOT_LINUX=1 -DRESOT_RUNTIME_RETAIL=1 -Isrc -I"$stage" -I"$stage/gen" -I"$src/kernel" \
+        src/test_pb_lost.c "$stage/d3d8_0000.c" -Wl,--gc-sections -lm -ldl -o local/test_pb_lost_staged
+    report=$(SANDS_TEST_LOSE=2 local/test_pb_lost_staged 2>&1) || { echo "$report"; exit 1; }
+    [[ $(grep -c '^\[PB\] stream lost' <<<"$report") == 4 ]] || { echo "$report"; exit 1; }
+    echo "test_pb_lost_staged OK"
     python3 -B src/test_frame_staged.py
     python3 -B src/test_d3d.py
     python3 -B src/test_wave.py
     python3 -B src/test_grains.py
     python3 -B src/test_walk.py
+    python3 -B src/test_scene.py
     python3 -B src/test_vsh_place.py
     python3 -B src/test_lights.py
     python3 -B src/test_water.py
 fi
 
-stage=local/${SANDS_STAGE:-linux-src}
-src=$stage/port/third_party/xboxrecomp/src
 if [[ -f $src/kernel/uniforms.h ]]; then
     python3 -B src/test_hotpaths.py
     clang-21 -O2 -I"$src/kernel" "$src/kernel/nv2a_vsh_interp.c" \

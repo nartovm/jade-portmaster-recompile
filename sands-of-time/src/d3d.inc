@@ -16,6 +16,7 @@
  * have to land in the list. */
 #include "records.h"
 #include "kept.h"
+#include "pb_lost.h"
 
 extern SandsRecords g_sands_records;                    /* nv2a_direct.inc */
 extern const void *g_sands_records_writer;
@@ -134,6 +135,14 @@ static void d3d_draw(uint32_t method, uint32_t token)
     w = &VAR(put);
     w[0] = 0x00040000u | method; w[1] = token;
     DEV(PUT) = put + 8;
+}
+
+/* Executor, at GET_REPORT. D3D installs the page before it publishes PUT
+ * and keeps it until device teardown. Recorded Xbox packets have no VA. */
+uint32_t sands_d3d_report(uint32_t param)
+{
+    if (!(param & 0x80000000u)) param = sands_dma_resolve(param & 0xFFFFFFu);
+    return sands_pb_report(param, &DEV(0x7D4));
 }
 
 /* -- Things the title holds: textures, buffers, surfaces --
@@ -621,10 +630,25 @@ STATE(0036DDC0, 030C,
 STATE(0036D030, 0A60, if (!DEV(PIXEL)) d3d_say(NV097_RESOT_DIRECT_FACTOR, v); VAR(FACTOR) = v;)
 
 /* -- Textures and colours -- */
+static inline uint32_t d3d_texture_words(uint32_t *w, uint32_t stage, uint32_t texture, uint32_t format)
+{
+    uint32_t n = 0;
+    w[n++] = 0x00081B00u + stage * 0x40;                /* its memory and format */
+    w[n++] = VAR(texture + 4);
+    w[n++] = format;
+    if (VAR(texture + 0x10)) {                          /* an image in rows: their length, its size */
+        const uint32_t size = VAR(texture + 0x10);
+        w[n++] = 0x00041B10u + stage * 0x40;
+        w[n++] = ((size >> 24) + 1) << 22;
+        w[n++] = 0x00041B1Cu + stage * 0x40;
+        w[n++] = ((size & 0xFFFu) + 1) << 16 | ((size >> 12 & 0xFFFu) + 1);
+    }
+    return n;
+}
 extern void sub_0036AC30_gen(void);
 void sub_0036AC30(void)                                 /* SetTexture(stage, texture), ret 8 */
 {
-    uint32_t stage = ARG(1), texture = ARG(2), old, format, kind, *w, n = 0;
+    uint32_t stage = ARG(1), texture = ARG(2), old, format, kind, *w, n;
 
     if (d3d_off()) { sub_0036AC30_gen(); return; }
     old = DEV(TEXTURE + stage * 4);
@@ -640,16 +664,7 @@ void sub_0036AC30(void)                                 /* SetTexture(stage, tex
     VAR(texture) += 0x80000u;
     format = VAR(texture + 0xC);
     w = d3d_words();
-    w[n++] = 0x00081B00u + stage * 0x40;                /* its memory and format */
-    w[n++] = VAR(texture + 4);
-    w[n++] = format;
-    if (VAR(texture + 0x10)) {                          /* an image in rows: their length, its size */
-        const uint32_t size = VAR(texture + 0x10);
-        w[n++] = 0x00041B10u + stage * 0x40;
-        w[n++] = ((size >> 24) + 1) << 22;
-        w[n++] = 0x00041B1Cu + stage * 0x40;
-        w[n++] = ((size & 0xFFFu) + 1) << 16 | ((size >> 12 & 0xFFFu) + 1);
-    }
+    n = d3d_texture_words(w, stage, texture, format);
     kind = format & 0x20F4u;
     if (DEV(STAGE_KIND + stage * 4) != kind) {
         if (kind & 0x2000u) {
@@ -1057,15 +1072,9 @@ void sub_0036ED90(void)
  * The vertex input: a table of sixteen fields (stream, offset, format) and up to
  * sixteen streams (buffer, stride, offset). The executor gets its own description
  * of the fields, ready: address, type, size and stride of each. */
-static void d3d_input(const uint32_t *fields, uint32_t handle, uint32_t count, uint32_t table)
+static inline void d3d_input_words(const uint32_t *fields, uint32_t count, uint32_t table)
 {
     uint32_t token, *to;
-    for (uint32_t i = 0; i < count; i++) VAR(VAR(table + i * 12)) += 0x80000u;
-    for (uint32_t i = 0; i < DEV(INPUTS); i++) d3d_drop(DEV(INPUT_STREAMS + i * 12));
-    DIRTY = (DIRTY & 0xFFFFFF8Fu) | 0x40000000u;
-    DEV(INPUT) = handle;
-    DEV(INPUTS) = count;
-    d3d_copy(&DEV(INPUT_STREAMS), &VAR(table), count * 3);
     to = d3d_record(64, &token);
     if (count == 1) {
         const uint32_t base = VAR(VAR(table) + 4) + VAR(table + 8), at = sands_dma_resolve(base);
@@ -1084,6 +1093,16 @@ static void d3d_input(const uint32_t *fields, uint32_t handle, uint32_t count, u
         to[i * 4 + 3] = format >> 8 & 0xFF;
     }
     d3d_say(NV097_RESOT_DIRECT_VERTEX_STATE, SANDS_KEPT_TOKEN | token);
+}
+static void d3d_input(const uint32_t *fields, uint32_t handle, uint32_t count, uint32_t table)
+{
+    for (uint32_t i = 0; i < count; i++) VAR(VAR(table + i * 12)) += 0x80000u;
+    for (uint32_t i = 0; i < DEV(INPUTS); i++) d3d_drop(DEV(INPUT_STREAMS + i * 12));
+    DIRTY = (DIRTY & 0xFFFFFF8Fu) | 0x40000000u;
+    DEV(INPUT) = handle;
+    DEV(INPUTS) = count;
+    d3d_copy(&DEV(INPUT_STREAMS), &VAR(table), count * 3);
+    d3d_input_words(fields, count, table);
 }
 static void d3d_no_input(void)                          /* 0x0036F184: back to the program's own table */
 {
@@ -1393,6 +1412,66 @@ void sub_00375EE0(void)                                 /* End() */
     DEV(FLAGS) = flags & 0xFFFFE7FFu;
     if (flags & 0x1000u) { PUSH(1); CALL(sub_00370080, 0x00375F20); }
     DONE(0);
+}
+
+int sands_d3d_drain(void)
+{
+    extern int xbox_Nv2aExecutorIdle(void);
+    if (DEV(FLAGS) & 0x2004u) return 0;                /* recording a list or using the dummy DMA registers */
+    g_ecx = D3D;
+    CALL(sub_0036FF60, 0x0036C893);
+    while (!xbox_Nv2aExecutorIdle()) Sleep(0);          /* only the reader, never a fence in the lost tail */
+    return 1;
+}
+
+/* The executor missed part of a submission. SetRenderState (0036CBA0)
+ * keeps the simple registers in a table, including depth, blend, alpha,
+ * colour mask and polygon offset. The title need never set them again.
+ * Use its own method table and restore bindings without dropping references. */
+__attribute__((cold)) void sands_d3d_replay(void)
+{
+    const uint32_t colour = DEV(TARGET), depth = DEV(DEPTH), vertex = DEV(VERTEX);
+    const uint32_t pixel = DEV(PIXEL), fog = VAR(0x0037B5D8);
+    for (uint32_t i = pixel ? 0 : 0x39; i < 0x52; i++) {
+        if (i >= 0x36 && i < 0x39) continue;            /* unused entries, one names the clear colour */
+        d3d_say(VAR(0x0041F200 + i * 4) & 0x1FFCu, VAR(0x0037B3B0 + i * 4));
+    }
+    d3d_say(0x17CC, 0);                                /* end any unfinished visibility test */
+    d3d_say(NV097_RESOT_DIRECT_DEPTH_TEST, VAR(DEPTH_TEST) && depth);
+    d3d_say(NV097_RESOT_DIRECT_FRONT, VAR(0x0037B5F8));
+    d3d_cull(VAR(0x0037B5FC));
+    d3d_say(NV097_RESOT_DIRECT_FOG_COLOR, (fog >> 16 & 0xFFu) | (fog & 0xFFu) << 16 | (fog & 0xFF00FF00u));
+    if (colour) {
+        uint32_t format = DEV(FORMAT);
+        if (DEV(FLAGS) & 0x8000u) format |= VAR(colour == DEV(BACK) ? 0x0037B618 : 0x0037B61C) == 2 ? 0x2000u : 0x1000u;
+        d3d_say(NV097_RESOT_DIRECT_FORMAT, format);
+        d3d_say(0x020C, surface_pitch(colour));
+        d3d_say(0x0214, depth ? VAR(depth + 4) : 0);
+        PUSH(D3D + 0x1B80); PUSH(DEV(0x1C04)); PUSH(DEV(0x1C00)); CALL(sub_0036B0C0, 0x0036C893);
+    }
+    for (uint32_t i = 0; i < 4; i++) {
+        const uint32_t texture = DEV(TEXTURE + i * 4);
+        if (texture) {
+            uint32_t n = d3d_texture_words(d3d_words(), i, texture, VAR(texture + 0xC));
+            DEV(PUT) += n * 4;
+        }
+    }
+    if (!pixel) d3d_say(NV097_RESOT_DIRECT_FACTOR, VAR(FACTOR));
+    d3d_bump();
+    if (vertex) {
+        const uint32_t flags = VAR(vertex + 4);
+        d3d_say(NV097_RESOT_DIRECT_MODE, flags & 0x12u ? 0x80000600u | (flags & 1u) : 0x400u);
+        uint32_t start = DEV(VERTEX_SLOT);
+        if (!start && (flags & 0x10u)) {
+            uint32_t id = d3d_program(vertex);
+            if (id != SANDS_KEPT_NONE) start = SANDS_KEPT_START | id;
+        }
+        d3d_say(NV097_RESOT_DIRECT_START, start);
+        d3d_viewport();
+    }
+    if (DIRTY & 0x40000000u) d3d_input_words(&VAR(DEV(INPUT) + 0x13), DEV(INPUTS), D3D + INPUT_STREAMS);
+    else DIRTY |= 0x70u;                               /* both vertex layouts and stream offsets */
+    DIRTY |= 0x680Fu;                                  /* combiners, fog and all texture stages */
 }
 
 /* sub_0036C840, esi device: the swap chain's surfaces change places and the frame goes
