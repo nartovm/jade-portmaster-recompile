@@ -86,6 +86,23 @@ def python(log, *argv, cwd=ROOT):
         raise Stop('\n'.join(tail) + f'\n\nThis step failed. All it said is in {path}')
 
 
+def compiler_starts():
+    """Before the minutes of translating: does every program of the compiler start
+    here at all? A file may be missing, or an antivirus may have taken it away."""
+    if os.name == 'nt':
+        import ctypes
+        ctypes.windll.kernel32.SetErrorMode(3)      # say it here, not in a window for each file
+    for name in ('clang', 'ld.lld', 'llvm-nm', 'llvm-strip'):
+        try:
+            code = subprocess.run([tool(name), '--version'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL).returncode
+        except OSError as error:
+            code = error
+        if code:
+            raise Stop(f'compiler\\{name}.exe does not start here ({code if isinstance(code, OSError) else hex(code & 0xffffffff)}).\n'
+                       'Unpack the whole archive again, and look whether an antivirus program has put a file of it aside.')
+
+
 def memory():
     """The computer's memory in bytes."""
     if os.name != 'nt':
@@ -254,6 +271,7 @@ def main(argv):
         raise Stop('Not enough room: this needs 5 GB on this disk')
     if os.name == 'nt' and len(str(ROOT)) > 140:
         raise Stop(f'The path of this folder is too long for Windows:\n{ROOT}\nMove it to a short one, such as C:\\sands')
+    compiler_starts()
     say('1/5 Your disc')
     bring_disc(argv[0] if argv else None)
     say('2/5 Translating the game\'s code from x86 to C, a few minutes')

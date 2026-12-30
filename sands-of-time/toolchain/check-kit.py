@@ -58,7 +58,7 @@ OWNERS = (  # the first that fits; where the licence is
     (r'compiler/libc\+\+\.dll$', (MSYS + 'libcxx-LICENSE',)),
     (r'compiler/libunwind\.dll$', (MSYS + 'libunwind-LICENSE',)),
     (r'compiler/libwinpthread-1\.dll$', (MSYS + 'winpthreads-COPYING',)),
-    (r'(compiler|python/bin)/libz-1\.dll$', (MSYS + 'zlib-LICENSE',)),
+    (r'(compiler/zlib1|python/bin/libz-1)\.dll$', (MSYS + 'zlib-LICENSE',)),
     (r'compiler/libzstd\.dll$', (MSYS + 'zstd-LICENSE',)),
     (r'python/bin/libffi-8\.dll$', ('python/licenses/libffi.txt',)),
     (r'python/bin/liblzma-5\.dll$', ('python/licenses/liblzma.txt',)),

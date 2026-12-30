@@ -45,7 +45,7 @@ COMPILER = (
 )
 SUMS = ROOT / 'toolchain/make-kit.sums'
 PROGRAMS = ('clang.exe', 'ld.lld.exe', 'llvm-nm.exe', 'llvm-strip.exe')
-LIBRARIES = ('libLLVM-21.dll', 'libclang-cpp.dll', 'libc++.dll', 'libunwind.dll', 'libwinpthread-1.dll', 'libz-1.dll', 'libzstd.dll')
+LIBRARIES = ('libLLVM-21.dll', 'libclang-cpp.dll', 'libc++.dll', 'libunwind.dll', 'libwinpthread-1.dll', 'zlib1.dll', 'libzstd.dll')
 # Python as MSYS2 builds it, with the same compiler. The one from python.org comes
 # with a library of Microsoft's that is not free, vcruntime140.dll.
 PYTHON = ('python-3.14.11-1', 'python-capstone-5.0.6-4', 'libffi-3.8.3-1', 'xz-5.8.5-1', 'zlib-1.4-3')
@@ -57,6 +57,10 @@ PYTHON_LEFT = {'EXTERNALLY-MANAGED', 'Tools', '__pycache__', '_pyrepl', 'asyncio
                'lib-dynload', 'pydoc_data', 'site-packages', 'sqlite3', 'test', 'tkinter', 'turtledemo', 'unittest', 'venv',
                'wsgiref', 'xmlrpc', 'antigravity.py', 'pydoc.py', 'turtle.py', 'this.py'}
 PASSES = ('guest_addr', 'code_ahead', 'localize_fp')
+# What every Windows 10 and 11 has. Wine has more, zlib1.dll among it, and so hid
+# that the compiler could not start without it.
+WINDOWS = re.compile(r'(api-ms-win-[\w-]+|advapi32|bcrypt|bcryptprimitives|crypt32|dbghelp|gdi32|kernel32|msvcrt|ntdll|ole32|oleaut32|'
+                     r'pathcch|psapi|rpcrt4|shell32|shlwapi|ucrtbase|user32|version|winmm|ws2_32)\.dll', re.I)
 
 
 def run(*argv, **more):
@@ -415,6 +419,20 @@ include/clang, ../compiler (LLVM 21.1.8)
             have.add(library.lower())
             print(f'  {library}: {len(names)} empty names')
 
+    def complete(self):
+        """Every library a program of the archive asks for is Windows' own or lies
+        where Windows looks: beside it, or beside python.exe for Python's modules."""
+        files = [f for f in sorted(self.out.rglob('*')) if f.suffix.lower() in ('.exe', '.dll', '.pyd')]
+        missing = []
+        for file in files:
+            beside = [file.parent] + ([self.out / 'python/bin'] if file.suffix == '.pyd' else [])
+            for name in re.findall(r'^\s+Name: (\S+\.\w+)$', text_of('llvm-readobj-21', '--coff-imports', file), re.M):
+                if not WINDOWS.fullmatch(name) and not any((d / name).is_file() for d in beside):
+                    missing.append(f'{file.relative_to(self.out)} asks for {name}')
+        if missing:
+            sys.exit('The archive is not complete:\n  ' + '\n  '.join(missing))
+        print(f'  {len(files)} programs and libraries, nothing missing')
+
     def python(self):
         root = unpacked(PYTHON, 'for-python')
         dest = self.out / 'python'
@@ -457,6 +475,7 @@ include/clang, ../compiler (LLVM 21.1.8)
         print('Sources'); self.repository(); self.upstream(); self.notices()
         print('Compiler'); self.compiler()
         print('Python'); self.python()
+        self.complete()
 
 
 def main():

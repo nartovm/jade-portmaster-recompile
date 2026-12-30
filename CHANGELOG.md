@@ -1,6 +1,6 @@
 # Changes
 
-## The Sands of Time 0.8 — 29 December 2026
+## The Sands of Time 0.8 — 30 December 2026
 
 The first public version, and the first game of the repository.
 
