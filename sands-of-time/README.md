@@ -48,7 +48,7 @@ On Linux the build uses as many cores as there are 1.5 GB pieces of memory.
 ### The console
 
 The port needs four things from the system of the console. Popular systems for the
-R36S have some of them; Arch R 3.2.0 and ROCKNIX have all four.
+R36S have some of them; ArcherOS and ROCKNIX have all four.
 
 | What it needs | Why |
 |---|---|
@@ -61,7 +61,7 @@ And PortMaster, two sticks, a 640×480 screen and 1 GB of memory.
 
 | System | Vulkan | Wayland | Sound | glibc | |
 |---|---|---|---|---|---|
-| [Arch R 3.2.0](https://github.com/archr-linux/Arch-R/releases/tag/v3.2.0) for original consoles, GPU driver *libmali* | yes | yes | yes | yes | **works**: the port was made on it |
+| [ArcherOS 3.3.1](https://github.com/archr-linux/Arch-R/releases/tag/v3.3.1), called Arch R up to 3.2.0, for original consoles, GPU driver *libmali* | yes | yes | yes | yes | **works**: the port was made on 3.2.0 and tried with all updates of 30 December 2026 |
 | [ROCKNIX](https://github.com/ROCKNIX/distribution) from 2 December 2026, GPU driver *libmali* | yes, the same g29p1 | yes | yes | yes | **works**, a little slower than Arch R but smooth. Its driver counts the way of the sticks in other units; the port turns them into those of Arch R |
 | [dArkOS4Clone](https://github.com/lcdyk0517/arkos4clone) from November 2026, kernel 5.10 | yes, the same g29p1 | no | ALSA | yes | not yet: the port has to learn KMS/DRM and ALSA first |
 | [dArkOS](https://github.com/christianhaitian/dArkOS) and its versions for the R36S, kernel 4.4 | not on this chip | no | ALSA | yes | no: as above, and there is no Vulkan. A system with kernel 5.10 can bring it |
