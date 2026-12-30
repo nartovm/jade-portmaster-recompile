@@ -23,7 +23,10 @@ The first public version, and the first game of the repository.
   display's images twice.
 - Letters and button pictures at twice the size, redrawn on the console from the
   disc's own.
-- Films play at their full speed, and A + X leaves any of them.
+- Films have a player of their own and play at their full speed; A + X leaves any of them.
+- ROCKNIX from December 2026 works too, a little slower than Arch R. Its driver counts
+  the way of the sticks in other units; the port turns them into those of Arch R, so the
+  Prince runs where he only walked.
 - The first start prepares about 1300 shaders with a counter on the screen, so play
   does not stop for them. The list has no program of the game in it: those come from
   your own disc.

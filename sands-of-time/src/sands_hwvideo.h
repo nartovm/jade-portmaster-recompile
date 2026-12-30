@@ -180,18 +180,28 @@ static void hwv_convert(uint32_t *dst, int w, int h, const uint8_t *y,
     }
 }
 
-/* FFmpeg 6 LP64 only. Keep the opaque ABI and field offsets together.
+/* FFmpeg 6 (Arch R) and 9 (ROCKNIX), LP64 only. Keep the opaque ABI and field
+ * offsets together: here what is the same in both, in hwv_abis what is not.
  * memcpy avoids aliasing and alignment assumptions about library objects. */
 enum {
     HWV_FMT_COUNT = 44, HWV_FMT_STREAMS = 48,
     HWV_ST_PARAMS = 16, HWV_ST_FPS_NUM = 88, HWV_ST_FPS_DEN = 92,
-    HWV_PAR_TYPE = 0, HWV_PAR_CODEC = 4, HWV_PAR_WIDTH = 56, HWV_PAR_HEIGHT = 60,
-    HWV_PAR_CHANNELS = 112, HWV_PAR_RATE = 116, HWV_PAR_LAYOUT_CHANNELS = 148,
+    HWV_PAR_TYPE = 0, HWV_PAR_CODEC = 4,
     HWV_PKT_STREAM = 36,
     HWV_F_DATA = 0, HWV_F_STRIDE = 64, HWV_F_EXTENDED = 96,
     HWV_F_WIDTH = 104, HWV_F_HEIGHT = 108, HWV_F_SAMPLES = 112, HWV_F_FORMAT = 116,
-    HWV_F_RATE = 208, HWV_F_CHANNELS = 452,
     HWV_AVERROR_EOF = -541478725
+};
+
+typedef struct {
+    int codec, util;                    /* major versions; libavformat has libavcodec's */
+    uint8_t par_width, par_height, par_channels, par_rate;
+    uint16_t frame_rate, frame_channels;
+} HwvAbi;
+
+static const HwvAbi hwv_abis[] = {
+    {63, 61, 72, 76, 132, 152, 180, 388},
+    {60, 58, 56, 60, 148, 116, 208, 452},
 };
 
 static int32_t hwv_int(const void *p, size_t off)
@@ -209,6 +219,7 @@ static void *hwv_ptr(const void *p, size_t off)
 }
 
 typedef struct {
+    const HwvAbi *abi;
     void *format, *codec, *util;
     unsigned (*avformat_version)(void);
     int (*avformat_open_input)(void **, const char *, const void *, void **);
@@ -239,21 +250,36 @@ typedef struct {
 
 static HwvAV hwv_av;
 
+static void *hwv_library(const char *name, int major)
+{
+    char file[32];
+    snprintf(file, sizeof file, "%s%d", name, major);
+    return dlopen(file, RTLD_NOW | RTLD_LOCAL);
+}
+
 static int hwv_load(void)
 {
     HwvAV *a = &hwv_av;
     if (sizeof(void *) != 8 || sizeof(long) != 8) return 0;
-    a->util = dlopen("libavutil.so.58", RTLD_NOW | RTLD_LOCAL);
-    a->codec = dlopen("libavcodec.so.60", RTLD_NOW | RTLD_LOCAL);
-    a->format = dlopen("libavformat.so.60", RTLD_NOW | RTLD_LOCAL);
-    if (!a->util || !a->codec || !a->format) return 0;
+    for (size_t i = 0; i < sizeof hwv_abis / sizeof *hwv_abis && !a->abi; ++i) {
+        const HwvAbi *v = &hwv_abis[i];
+        a->util = hwv_library("libavutil.so.", v->util);
+        a->codec = hwv_library("libavcodec.so.", v->codec);
+        a->format = hwv_library("libavformat.so.", v->codec);
+        if (a->util && a->codec && a->format) { a->abi = v; break; }
+        if (a->format) dlclose(a->format);
+        if (a->codec) dlclose(a->codec);
+        if (a->util) dlclose(a->util);
+        a->format = a->codec = a->util = NULL;
+    }
+    if (!a->abi) return 0;
 #define HWV_SYM(lib, name) if (!(a->name = dlsym(a->lib, #name))) return 0
     HWV_SYM(format, avformat_version);
     HWV_SYM(codec, avcodec_version);
     HWV_SYM(util, avutil_version);
-    if ((a->avformat_version() >> 16) != 60 ||
-        (a->avcodec_version() >> 16) != 60 ||
-        (a->avutil_version() >> 16) != 58) return 0;
+    if ((int)(a->avformat_version() >> 16) != a->abi->codec ||
+        (int)(a->avcodec_version() >> 16) != a->abi->codec ||
+        (int)(a->avutil_version() >> 16) != a->abi->util) return 0;
     HWV_SYM(format, avformat_open_input);
     HWV_SYM(format, avformat_find_stream_info);
     HWV_SYM(format, av_read_frame);
@@ -368,7 +394,7 @@ static int hwv_streams(HwvPlayer *p, int lang)
         if (type == 1) ++total;
         if (type != 0 || p->video) continue;
         p->video_stream = i;
-        int w = hwv_int(par, HWV_PAR_WIDTH), h = hwv_int(par, HWV_PAR_HEIGHT);
+        int w = hwv_int(par, hwv_av.abi->par_width), h = hwv_int(par, hwv_av.abi->par_height);
         int num = hwv_int(st, HWV_ST_FPS_NUM), den = hwv_int(st, HWV_ST_FPS_DEN);
         p->fps = num > 0 && den > 0 ? (double)num / den : 29.97;
         if (w <= 0 || h <= 0 || !(p->video = hwv_decoder(par))) return 0;
@@ -387,9 +413,8 @@ static int hwv_streams(HwvPlayer *p, int lang)
         if (track < 0) continue;
         HwvTrack *t = &p->tracks[track];
         t->stream = i;
-        t->channels = hwv_int(par, HWV_PAR_LAYOUT_CHANNELS);
-        if (t->channels <= 0) t->channels = hwv_int(par, HWV_PAR_CHANNELS);
-        t->rate = hwv_int(par, HWV_PAR_RATE);
+        t->channels = hwv_int(par, hwv_av.abi->par_channels);
+        t->rate = hwv_int(par, hwv_av.abi->par_rate);
         if (!(t->decoder = hwv_decoder(par))) return 0;
     }
     return 1;
@@ -467,7 +492,7 @@ static int hwv_audio_frame(HwvPlayer *p, int k)
     const void *data = hwv_ptr(f, HWV_F_EXTENDED);
     if (!data) data = f;
     int ns = hwv_int(f, HWV_F_SAMPLES), fmt = hwv_int(f, HWV_F_FORMAT);
-    int ch = hwv_int(f, HWV_F_CHANNELS), rate = hwv_int(f, HWV_F_RATE);
+    int ch = hwv_int(f, hwv_av.abi->frame_channels), rate = hwv_int(f, hwv_av.abi->frame_rate);
     if (ch <= 0) ch = t->channels;
     if (rate <= 0) rate = t->rate;
     if (ch < 1 || rate < 1 || rate > 384000 ||

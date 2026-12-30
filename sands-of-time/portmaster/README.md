@@ -6,8 +6,8 @@ yourself.
 
 It needs Vulkan from Arm's Mali driver, a Wayland desktop, PulseAudio or
 PipeWire, glibc 2.38, two sticks and 1 GB of memory. It was made for the R36S
-with Arch R 3.2.0 and has not been tried anywhere else. The file
-`VERSION` says which one this is.
+with Arch R 3.2.0, also runs on ROCKNIX from December 2026, and has not been
+tried anywhere else. The file `VERSION` says which one this is.
 
 Your saves and settings are in `sandsoftime/conf`. An update leaves them alone.
 If something goes wrong, `log.txt` and `conf/logs` say what.

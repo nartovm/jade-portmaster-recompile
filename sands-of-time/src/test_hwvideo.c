@@ -198,9 +198,10 @@ static void test_audio(void)
 #ifndef SANDS_HWVIDEO_SDL3
 /* Drive the real frame reader with an offset-based FLTP frame. Keep the
  * last track behind to check the partial sum before it is sent and cleared. */
-static void test_mixer(void)
+static void test_mixer(const HwvAbi *abi)
 {
-    uint8_t frame[HWV_F_CHANNELS + 4] = {0};
+    uint8_t frame[512] = {0};
+    hwv_av.abi = abi;
     float l[] = {0.25f, -0.5f}, r[] = {-0.25f, 0.5f};
     float *planes[] = {l, r};
     float **data = planes;
@@ -234,6 +235,14 @@ static void test_mixer(void)
     uint64_t before = p.mixed;
     for (int i = 0; i < 441; ++i) CHECK(hwv_audio_frame(&p, 0));
     CHECK(p.mixed == before + 480 && p.tracks[0].phase == 0);
+    /* What the frame itself says wins over the track. */
+    int32_t mono = 1, rate = 24000;
+    memcpy(frame + abi->frame_channels, &mono, sizeof mono);
+    memcpy(frame + abi->frame_rate, &rate, sizeof rate);
+    p.tracks[0].phase = 0;
+    before = p.mixed;
+    for (int i = 0; i < 100; ++i) CHECK(hwv_audio_frame(&p, 0));
+    CHECK(p.mixed == before + 200);
     free(p.mix);
 }
 #endif
@@ -264,7 +273,7 @@ static int play(const char *path)
 {
     double begin = hwv_now();
     if (!sands_hwvideo_open(path, 0, 0)) {
-        fprintf(stderr, "Cannot open %s (need FFmpeg majors 60/60/58 and a supported movie)\n",
+        fprintf(stderr, "Cannot open %s (need FFmpeg 6 or 9 and a supported movie)\n",
                 path);
         CHECK(!sands_hwvideo_is_active());
         return EXIT_FAILURE;
@@ -272,6 +281,7 @@ static int play(const char *path)
     double opened = hwv_now(), decode_ms = 0, peak = 0;
     uint32_t *rgb = NULL, w = 0, h = 0;
     int frames = 0;
+    uint64_t seen = 0;
     while (frames < 30) {
         int fresh;
         double t = hwv_now();
@@ -282,17 +292,21 @@ static int play(const char *path)
         if (fresh) {
             CHECK(rgb && w && h && !(rgb[(size_t)w * h / 2] >> 24));
             decode_ms += hwv.slots[hwv.front].decode_ms;
+            for (size_t i = 0; i < (size_t)w * h; ++i) seen = seen * 31 + rgb[i];
             ++frames;
         } else {
             thrd_sleep(&(struct timespec){0, 1000000}, NULL);
         }
     }
+    printf("libavcodec %d, pictures %016llx\n", hwv_av.abi->codec, (unsigned long long)seen);
     printf("%s: %ux%u %.4f fps, %d audio track%s, %d frames\n"
            "open %.2f ms, decode + convert %.2f ms (%.3f ms/frame), "
            "paced %.2f ms, max step %.3f ms\n",
            path, w, h, hwv.fps, hwv.ntracks, hwv.ntracks == 1 ? "" : "s",
            frames, (opened - begin) * 1000,
            decode_ms, frames ? decode_ms / frames : 0, (hwv_now() - opened) * 1000, peak);
+    for (int k = 0; k < hwv.ntracks; ++k)
+        printf("track %d: %d channels, %d Hz, %llu samples\n", k, hwv.tracks[k].channels, hwv.tracks[k].rate, (unsigned long long)hwv.tracks[k].written);
     sands_hwvideo_close();
     CHECK(!sands_hwvideo_is_active());
     return frames ? EXIT_SUCCESS : EXIT_FAILURE;
@@ -317,7 +331,8 @@ int main(int argc, char **argv)
     test_rect();
     test_audio();
 #ifndef SANDS_HWVIDEO_SDL3
-    test_mixer();
+    for (size_t i = 0; i < sizeof hwv_abis / sizeof *hwv_abis; ++i) test_mixer(&hwv_abis[i]);
+    hwv_av.abi = NULL;
 #endif
     CHECK(!sands_hwvideo_open(NULL, 0, 0));
     CHECK(!sands_hwvideo_is_active());

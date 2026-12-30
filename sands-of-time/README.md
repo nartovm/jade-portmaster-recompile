@@ -48,7 +48,7 @@ On Linux the build uses as many cores as there are 1.5 GB pieces of memory.
 ### The console
 
 The port needs four things from the system of the console. Popular systems for the
-R36S have some of them; Arch R 3.2.0 has all four.
+R36S have some of them; Arch R 3.2.0 and ROCKNIX have all four.
 
 | What it needs | Why |
 |---|---|
@@ -62,7 +62,7 @@ And PortMaster, two sticks, a 640×480 screen and 1 GB of memory.
 | System | Vulkan | Wayland | Sound | glibc | |
 |---|---|---|---|---|---|
 | [Arch R 3.2.0](https://github.com/archr-linux/Arch-R/releases/tag/v3.2.0) for original consoles, GPU driver *libmali* | yes | yes | yes | yes | **works**: the port was made on it |
-| [ROCKNIX](https://github.com/ROCKNIX/distribution) from 2 December 2026, GPU driver *libmali* | yes, the same g29p1 | yes | yes | yes | not ready: the game starts, prepares its shaders and plays, but the sticks answer only in a small part of their way |
+| [ROCKNIX](https://github.com/ROCKNIX/distribution) from 2 December 2026, GPU driver *libmali* | yes, the same g29p1 | yes | yes | yes | **works**, a little slower than Arch R but smooth. Its driver counts the way of the sticks in other units; the port turns them into those of Arch R |
 | [dArkOS4Clone](https://github.com/lcdyk0517/arkos4clone) from November 2026, kernel 5.10 | yes, the same g29p1 | no | ALSA | yes | not yet: the port has to learn KMS/DRM and ALSA first |
 | [dArkOS](https://github.com/christianhaitian/dArkOS) and its versions for the R36S, kernel 4.4 | not on this chip | no | ALSA | yes | no: as above, and there is no Vulkan. A system with kernel 5.10 can bring it |
 | [ArkOS for the R36S](https://github.com/AeolusUX/ArkOS-R3XS) | no | no | ALSA | 2.30 | no: all four are missing |
@@ -131,7 +131,7 @@ byte, on Windows and in the container on Linux. The build prints the SHA-256 sum
 of the two files in `dist/ports/sandsoftime`. For version 0.8 they are:
 
 ```
-sands.aarch64   0d6d53b14367fe3c235084253f53f3a7e16914fa14925aaeb861c49ba7a375e9
+sands.aarch64   38e7259c89fe052da6f0e61238a50e61fe9730c20f8f77747ad560ed7d9f5044
 libSDL3.so.0    d4b8ce9ec2fb7f935445ed0eec8ab301ea2b93b8cd16aeadef6fe3e26f11cc83
 ```
 
@@ -242,8 +242,9 @@ smoothest edges that still give the original when four dots are averaged. That
 takes the console 18 seconds once, beside the title. Text is 20 % larger by
 default, and the lines of the menu stand in the middle of the screen.
 
-**Films.** The console's libavcodec decodes them instead of the translated decoder
-of 2003, at their full 30 frames a second.
+**Films.** The port has a player of its own for them. The console's libavcodec (FFmpeg 6
+on Arch R, 9 on ROCKNIX) decodes them on a thread of their own instead of the translated
+decoder of 2003, at their full 30 frames a second.
 
 **Glow.** The game's soft light took fifteen passes over the picture in every frame.
 Halving a picture and blurring it both ways is now one pass with nine samples,

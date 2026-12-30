@@ -1,4 +1,5 @@
-"""Choosing buttons: two actions trade places, a stick stays a stick."""
+"""Choosing buttons: two actions trade places, a stick stays a stick, and a
+full push is the same push under ROCKNIX and Arch R."""
 from pathlib import Path
 import subprocess
 import tempfile
@@ -6,6 +7,8 @@ import tempfile
 import bindings
 
 STUB = '''#include <assert.h>
+#include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 enum { MOVE_UP, MOVE_DOWN, MOVE_LEFT, MOVE_RIGHT, WALK, JUMP, SWORD, DAGGER,
        SPECIAL, CANCEL, REWIND, LOOK, ALT_VIEW, RESET_CAMERA, PAUSE, BACK,
@@ -35,6 +38,20 @@ static void load(void)
 }
 '''
 MAIN = '''
+/* rocknix-singleadc-joypad.c and odroidgo3-joypad.c: c is the reading less the middle. */
+static int cut(int v) { return v > 1800 ? 1800 : v < -1800 ? -1800 : v; }
+static void rocknix(int x, int y, int32_t *out)
+{
+    int mag = (int)sqrt(x * x + y * y);
+    out[0] = mag <= 64 ? 0 : cut(1800 * x / mag * (mag - 64) / 1736 * 200 / 100);
+    out[1] = mag <= 64 ? 0 : cut(1800 * y / mag * (mag - 64) / 1736 * 200 / 100);
+}
+static void archr(int x, int y, int32_t *out)
+{
+    x = x * 1800 / 1024; y = y * 1800 / 1024;
+    out[0] = abs(x) < 64 ? 0 : cut(x * 200 / 100);
+    out[1] = abs(y) < 64 ? 0 : cut(y * 200 / 100);
+}
 static void choose(int action, int code) { s_capture = action; s_capture_tab = 1; assign_binding(code); }
 int main(void)
 {
@@ -57,12 +74,38 @@ int main(void)
     load();
     assert(s_joy[MOVE_UP] == 17 && s_joy[MOVE_DOWN] == 18 && s_joy[CANCEL] == 2);
     assert(s_joy[JUMP] == 9 && s_joy[PAUSE] == 0);  /* Start is taken, by choice */
+    /* The two drivers side by side, the same stick of 10 bits in both. */
+    int worst = 0;
+    for (int cx = -512; cx < 512; cx += 7) for (int cy = -512; cy < 512; cy += 5) {
+        int32_t r[2], a[2];
+        rocknix(2 * cx, 2 * cy, r);
+        archr(2 * cx, 2 * cy, a);
+        if (abs(r[0]) == 1800 || abs(r[1]) == 1800) continue;    /* cut off there already */
+        for (int i = 0; i < 2; i++) r[i] = r[i] * 32767 / 1800, a[i] = a[i] * 32767 / 1800;
+        sands_stick_counts(r);
+        for (int i = 0; i < 2; i++) {
+            int off = abs(r[i] - a[i]);
+            if (abs(a[i]) < 6000) assert(abs(r[i]) < 6000);      /* the game begins at 9000 */
+            else if (off > worst) worst = off;
+        }
+    }
+    assert(worst < 100);                                         /* 0.3 % of the way */
+    /* The farthest a console went, of 1800: right 1368, left 1651, down 1722, up 1530. */
+    static const int most[4][2] = {{1368, 0}, {-1651, 0}, {0, 1722}, {0, -1530}};
+    for (int k = 0; k < 4; k++) {
+        int32_t r[2] = {most[k][0] * 32767 / 1800, most[k][1] * 32767 / 1800};
+        sands_stick_counts(r);
+        assert(abs(r[k / 2]) == 32767 && r[!(k / 2)] == 0);
+    }
+    int32_t rest[2] = {0, 0};
+    sands_stick_counts(rest);
+    assert(!rest[0] && !rest[1]);
     return 0;
 }
 '''
 with tempfile.TemporaryDirectory() as d:
     source = Path(d) / 't.c'
-    source.write_text(STUB + bindings.options(OURS) + MAIN)
-    subprocess.run(['cc', '-fsanitize=address,undefined', '-Wall', '-Werror', '-Wno-unused-function', '-o', f'{d}/t', source], check=True)
+    source.write_text(STUB + bindings.options(OURS) + bindings.STICKS + MAIN)
+    subprocess.run(['cc', '-fsanitize=address,undefined', '-Wall', '-Werror', '-Wno-unused-function', '-o', f'{d}/t', source, '-lm'], check=True)
     subprocess.run([f'{d}/t'], check=True)
 print('bindings: ok')

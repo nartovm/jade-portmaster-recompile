@@ -55,6 +55,8 @@ case "$sdl_controllerconfig" in
      done ;;
 esac
 export SDL_GAMECONTROLLERCONFIG="$sdl_controllerconfig"
+# ROCKNIX reads the sticks in steps of the ADC, Arch R in millivolts: 1.76 times as far.
+[ -e /sys/bus/platform/drivers/rocknix-singleadc-joypad/odroidgo3-joypad ] && export SANDS_STICK_COUNTS=1
 export SDL_VIDEO_DRIVER=wayland SDL_AUDIO_DRIVER=pulseaudio,dummy
 # The picture is shown and the game computed side by side, vertices go to the GPU.
 export RECOMP_HW_ASPECT=4:3 SANDS_ASYNC_PRESENT=1 RESOT_DEFER_PRESENT=1 RESOT_NATIVE_CPU_VSH=0 RECOMP_KERNEL_LOG_BUDGET=0

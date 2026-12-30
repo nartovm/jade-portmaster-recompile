@@ -26,7 +26,7 @@ may follow; none is here yet, and there is no date.
 |---|---|---|
 | **Disc** | The American Xbox release (NTSC-U) of *The Sands of Time*, as an image of the whole disc | Other regions, other platforms, images with parts cut out. The scripts check and stop |
 | **Computer** | Windows 10 and 11: an archive with everything in it. Linux on an x86-64 processor: Ubuntu 26.04 directly, any other in a container (Docker) | macOS; computers with an ARM processor |
-| **Console** | R36S (RK3326, 1 GB) with **Arch R 3.2.0** | ArkOS and dArkOS: they have no Vulkan for this chip or no Wayland desktop. On ROCKNIX the game starts, but the sticks do not work right yet. [System by system](sands-of-time/README.md#the-console) |
+| **Console** | R36S (RK3326, 1 GB) with **Arch R 3.2.0** or **ROCKNIX** from December 2026, which is a little slower | ArkOS and dArkOS: they have no Vulkan for this chip or no Wayland desktop. [System by system](sands-of-time/README.md#the-console) |
 
 The [page of the game](sands-of-time/README.md#what-you-need) has the details and the
 reasons.
