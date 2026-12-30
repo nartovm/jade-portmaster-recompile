@@ -4399,6 +4399,17 @@ def apu_direct(sources):
         if count != expected or re.search(r'MEM16\(' + const + r'\)', text) and any(
                 apu(m.group(1)) for m in re.finditer(r'MEM16\(' + const + r'\)', text)):
             raise ValueError(f'{rel}: {count} APU register accesses, expected {expected}')
+        if rel == 'xdk/dsound/dsound_0000.c':
+            # sub_003E91A9 tells the object of a voice that the voice went idle.
+            # Late by a moment, the interrupt can find the object gone. Its null
+            # pointer then passes the check for voice 0, because page 0 of the
+            # guest reads as zero here, and sub_003EAB64 crashes. Seen in The Two
+            # Thrones, which has the same library.
+            old = '    ecx = MEM32(ecx + eax * 4 + 0x88);\n    edx = ZX8(MEM8(ecx + 0x64));\n'
+            fn = localize.extract(text, 'sub_003E91A9')
+            if fn.count(old) != 1 or 'loc_003E91F6: ;\n    esp += 8; return; /* ret 4 */' not in fn:
+                raise ValueError(f'{rel}: the idle voice routine changed')
+            text = text.replace(fn, fn.replace(old, old.replace('\n', '\n    if (ecx == 0) goto loc_003E91F6;\n', 1)))
         if rel == 'xdk/dsound/dsound_0001.c':
             # sub_003EAF63 stores 31 HRTF words through a pointer it steps
             # from 0xFE820400: 31 faults for each voice that moved.
