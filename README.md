@@ -1,5 +1,7 @@
 # Jade games for PortMaster, recompiled from your own discs
 
+[![X](https://img.shields.io/badge/@maksim__nartov-1b1814?style=flat&logo=x&logoColor=f0d49c)](https://x.com/maksim_nartov)
+
 Jade is the engine Ubisoft made for *Beyond Good & Evil* and then used for the
 *Prince of Persia* trilogy. This repository turns Xbox games of that engine into
 native programs for small ARM handhelds. There is no emulator inside: the game's
